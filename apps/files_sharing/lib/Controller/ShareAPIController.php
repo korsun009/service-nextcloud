@@ -1340,8 +1340,9 @@ class ShareAPIController extends OCSController {
 				if (!$this->shareManager->allowCustomTokens()) {
 					throw new OCSForbiddenException($this->l->t('Custom share link tokens have been disabled by the administrator'));
 				}
-				if (!$this->validateToken($token)) {
-					throw new OCSBadRequestException($this->l->t('Tokens must be between 1 and %s characters long and may only contain letters, numbers, or a hyphen', [self::TOKEN_MAX_LENGTH]));
+				$token = $this->normalizeToken($token);
+				if ($token === null) {
+					throw new OCSBadRequestException($this->l->t('Tokens must be between 1 and %s characters long and may only contain Unicode letters, numbers, combining marks, or a hyphen', [self::TOKEN_MAX_LENGTH]));
 				}
 				$share->setToken($token);
 			}
@@ -1381,15 +1382,18 @@ class ShareAPIController extends OCSController {
 		return new DataResponse($this->formatShare($share));
 	}
 
-	private function validateToken(string $token): bool {
+	private function normalizeToken(string $token): ?string {
+		$token = \OC_Util::normalizeUnicode($token);
 		$length = mb_strlen($token);
 		if ($length === 0 || $length > self::TOKEN_MAX_LENGTH) {
-			return false;
+			return null;
 		}
-		if (!preg_match('/^[a-z0-9-]+$/i', $token)) {
-			return false;
+		if (preg_match('/\A[\p{L}\p{N}\p{M}-]+\z/u', $token) !== 1
+			|| preg_match('/\A\p{M}/u', $token) === 1
+			|| (preg_match('/[\p{L}\p{N}]/u', $token) !== 1 && preg_match('/\A-+\z/', $token) !== 1)) {
+			return null;
 		}
-		return true;
+		return $token;
 	}
 
 	/**

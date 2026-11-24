@@ -145,6 +145,20 @@ describe('SharingDetailsTab.saveShare — password guard', () => {
 			expect(ctx.addShare).not.toHaveBeenCalled()
 			expect(ctx.queueUpdate).toHaveBeenCalledTimes(1)
 		})
+
+		it('queues a multilingual custom token without ASCII filtering', async () => {
+			const ctx = buildContext({
+				isPublicShare: true,
+				isNewShare: false,
+				config: { allowCustomTokens: true },
+				share: { ...buildContext().share, id: 42, _share: { id: 42 }, token: '資料-учет-نسخة' },
+			})
+
+			await callSaveShare(ctx)
+
+			expect(ctx.queueUpdate).toHaveBeenCalledWith('permissions', 'attributes', 'note', 'expireDate', 'label', 'hideDownload', 'sendPasswordByTalk', 'token')
+			expect(ctx.share.token).toBe('資料-учет-نسخة')
+		})
 	})
 
 	describe('password checkbox unchecked', () => {

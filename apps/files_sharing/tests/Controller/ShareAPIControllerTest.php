@@ -2741,6 +2741,7 @@ class ShareAPIControllerTest extends TestCase {
 			->setNode($folder);
 
 		$this->shareManager->method('getShareById')->with('ocinternal:42')->willReturn($share);
+		$this->shareManager->method('allowCustomTokens')->willReturn(true);
 
 		$this->shareManager->expects($this->once())->method('updateShare')->with(
 			$this->callback(function (IShare $share) {
@@ -2752,7 +2753,8 @@ class ShareAPIControllerTest extends TestCase {
 				&& $share->getExpirationDate() == $date
 				&& $share->getNote() === 'note'
 				&& $share->getLabel() === 'label'
-				&& $share->getHideDownload() === true;
+				&& $share->getHideDownload() === true
+				&& $share->getToken() === 'café';
 			})
 		)->willReturnArgument(0);
 
@@ -2774,7 +2776,7 @@ class ShareAPIControllerTest extends TestCase {
 			->willReturn(42);
 
 		$expected = new DataResponse([]);
-		$result = $ocs->updateShare(42, null, 'password', null, 'true', '2000-01-01', 'note', 'label', 'true');
+		$result = $ocs->updateShare(42, null, 'password', null, 'true', '2000-01-01', 'note', 'label', 'true', null, null, "cafe\u{0301}");
 
 		$this->assertInstanceOf(get_class($expected), $result);
 		$this->assertEquals($expected->getData(), $result->getData());
@@ -5256,21 +5258,41 @@ class ShareAPIControllerTest extends TestCase {
 		$this->invokePrivate($ocs, 'checkInheritedAttributes', [$share]);
 	}
 
-	public static function dataValidateToken(): array {
+	public static function dataNormalizeToken(): array {
 		return [
-			'empty token' => ['', false],
-			'single character' => ['a', true],
-			'letters numbers and hyphen' => ['abc-123', true],
-			'invalid character' => ['abc_123', false],
-			'32 characters (oc_share.token column limit)' => [str_repeat('a', 32), true],
-			'32 non-ascii characters' => [str_repeat('é', 32), false],
-			'33 characters (exceeds oc_share.token column limit)' => [str_repeat('a', 33), false],
+			'empty token' => ['', null],
+			'single character' => ['a', 'a'],
+			'letters numbers and hyphen' => ['abc-123', 'abc-123'],
+			'hyphens only remain valid' => ['---', '---'],
+			'Cyrillic' => ['учет-пк', 'учет-пк'],
+			'Latin with diacritics' => ['übertragung', 'übertragung'],
+			'Han' => ['資料-2026', '資料-2026'],
+			'Arabic' => ['نسخة-٢', 'نسخة-٢'],
+			'letters with combining marks' => ['हिन्दी-१२', 'हिन्दी-१२'],
+			'decomposed token is normalized to NFC' => ["cafe\u{0301}", 'café'],
+			'invalid underscore' => ['abc_123', null],
+			'invalid whitespace' => ['two words', null],
+			'invalid URL path delimiter' => ['share/path', null],
+			'invalid URL query delimiter' => ['share?download', null],
+			'invalid URL fragment delimiter' => ['share#fragment', null],
+			'invalid percent encoding' => ['share%2Fpath', null],
+			'invalid backslash' => ['share\\path', null],
+			'invalid emoji' => ['share-😀', null],
+			'invalid leading combining mark' => ["\u{0301}abc", null],
+			'invalid marks and hyphens only' => ["-\u{0301}-", null],
+			'invalid bidi control' => ["abc\u{202E}def", null],
+			'invalid zero-width joiner' => ["abc\u{200D}def", null],
+			'32 characters (oc_share.token column limit)' => [str_repeat('a', 32), str_repeat('a', 32)],
+			'32 non-ASCII characters' => [str_repeat('é', 32), str_repeat('é', 32)],
+			'32 decomposed characters after NFC normalization' => [str_repeat("e\u{0301}", 32), str_repeat('é', 32)],
+			'33 characters (exceeds oc_share.token column limit)' => [str_repeat('a', 33), null],
+			'33 decomposed characters after NFC normalization' => [str_repeat("e\u{0301}", 33), null],
 		];
 	}
 
-	#[DataProvider('dataValidateToken')]
-	public function testValidateToken(string $token, bool $expected): void {
-		$this->assertSame($expected, $this->invokePrivate($this->ocs, 'validateToken', [$token]));
+	#[DataProvider('dataNormalizeToken')]
+	public function testNormalizeToken(string $token, ?string $expected): void {
+		$this->assertSame($expected, $this->invokePrivate($this->ocs, 'normalizeToken', [$token]));
 	}
 
 	/**
