@@ -261,7 +261,7 @@ export default defineComponent({
 			if (selected) {
 				const selection = this.nodes.map((node) => node.source).filter(Boolean) as FileSource[]
 				logger.debug('Added all nodes to selection', { selection })
-				this.selectionStore.setLastIndex(null)
+				this.selectionStore.setAnchor()
 				this.selectionStore.set(selection)
 			} else {
 				logger.debug('Cleared selection')

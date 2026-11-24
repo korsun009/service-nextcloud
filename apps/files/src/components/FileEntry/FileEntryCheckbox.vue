@@ -129,10 +129,10 @@ export default defineComponent({
 	methods: {
 		onSelectionChange(selected: boolean) {
 			const newSelectedIndex = this.index
-			const lastSelectedIndex = this.selectionStore.lastSelectedIndex
+			const lastSelectedIndex = this.nodes.findIndex((node) => node.source === this.selectionStore.anchor)
 
 			// Get the last selected and select all files in between
-			if (this.keyboardStore?.shiftKey && lastSelectedIndex !== null) {
+			if (this.keyboardStore?.shiftKey && lastSelectedIndex >= 0 && newSelectedIndex >= 0) {
 				const isAlreadySelected = this.selectedFiles.includes(this.source.source)
 
 				const start = Math.min(newSelectedIndex, lastSelectedIndex)
@@ -149,7 +149,7 @@ export default defineComponent({
 					.filter((source) => !isAlreadySelected || source !== this.source.source)
 
 				logger.debug('Shift key pressed, selecting all files in between', { start, end, filesToSelect, isAlreadySelected })
-				// Keep previous lastSelectedIndex to be use for further shift selections
+				// Preserve the anchor for further Shift selections.
 				this.selectionStore.set(selection)
 				return
 			}
@@ -160,7 +160,7 @@ export default defineComponent({
 
 			logger.debug('Updating selection', { selection })
 			this.selectionStore.set(selection)
-			this.selectionStore.setLastIndex(newSelectedIndex)
+			this.selectionStore.setAnchor(this.source.source as FileSource)
 		},
 
 		resetSelection() {

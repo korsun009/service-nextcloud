@@ -74,7 +74,7 @@ export interface UserConfigStore {
 export interface SelectionStore {
 	selected: FileSource[]
 	lastSelection: FileSource[]
-	lastSelectedIndex: number | null
+	anchor: FileSource | null
 }
 
 // Actions menu store

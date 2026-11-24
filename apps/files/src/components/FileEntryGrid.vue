@@ -28,7 +28,11 @@
 			:source="source" />
 
 		<!-- Link to file -->
-		<td class="files-list__row-name" data-cy-files-list-row-name>
+		<td
+			class="files-list__row-name"
+			data-cy-files-list-row-name
+			@click.self="onEntrySurfaceClick"
+			@dblclick="onEntryDoubleClick">
 			<!-- Icon or preview -->
 			<FileEntryPreview
 				ref="preview"
@@ -36,7 +40,7 @@
 				:grid-mode="true"
 				:source="source"
 				@auxclick.native="execDefaultAction"
-				@click.native="execDefaultAction" />
+				@click.native="onEntryClick" />
 
 			<FileEntryName
 				ref="name"
@@ -44,7 +48,7 @@
 				:extension="extension"
 				:source="source"
 				@auxclick.native="execDefaultAction"
-				@click.native="execDefaultAction" />
+				@click.native="onEntryClick" />
 		</td>
 
 		<!-- Mtime -->
@@ -53,7 +57,8 @@
 			:style="mtimeOpacity"
 			class="files-list__row-mtime"
 			data-cy-files-list-row-mtime
-			@click="openDetailsIfAvailable">
+			@click="onEntryMetadataClick"
+			@dblclick="onEntryDoubleClick">
 			<NcDateTime
 				v-if="mtime"
 				ignore-seconds

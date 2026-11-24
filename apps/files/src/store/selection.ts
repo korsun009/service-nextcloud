@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
+import type { Node } from '@nextcloud/files'
 import type { FileSource, SelectionStore } from '../types.ts'
 
 import { defineStore } from 'pinia'
@@ -12,7 +13,7 @@ export const useSelectionStore = defineStore('selection', {
 	state: () => ({
 		selected: [],
 		lastSelection: [],
-		lastSelectedIndex: null,
+		anchor: null,
 	} as SelectionStore),
 
 	actions: {
@@ -26,14 +27,34 @@ export const useSelectionStore = defineStore('selection', {
 		},
 
 		/**
-		 * Set the last selected index
+		 * Remember the range anchor by source so it survives a change in sort order.
 		 *
-		 * @param lastSelectedIndex
+		 * @param anchor
 		 */
-		setLastIndex(lastSelectedIndex = null as number | null) {
-			// Update the last selection if we provided a new selection starting point
-			Vue.set(this, 'lastSelection', lastSelectedIndex ? this.selected : [])
-			Vue.set(this, 'lastSelectedIndex', lastSelectedIndex)
+		setAnchor(anchor: FileSource | null = null) {
+			Vue.set(this, 'lastSelection', anchor === null ? [] : this.selected)
+			Vue.set(this, 'anchor', anchor)
+		},
+
+		selectEntry(nodes: readonly Pick<Node, 'source'>[], source: FileSource, { range = false, additive = false }) {
+			if (range && this.anchor !== null) {
+				const anchorIndex = nodes.findIndex((node) => node.source === this.anchor)
+				const index = nodes.findIndex((node) => node.source === source)
+				if (anchorIndex >= 0 && index >= 0) {
+					const start = Math.min(anchorIndex, index)
+					const end = Math.max(anchorIndex, index)
+					const sources = nodes.slice(start, end + 1).map((node) => node.source).filter(Boolean) as FileSource[]
+					this.set(additive ? [...this.lastSelection, ...sources] : sources)
+					return
+				}
+			}
+
+			if (additive && this.selected.includes(source)) {
+				this.set(this.selected.filter((selected) => selected !== source))
+			} else {
+				this.set(additive ? [...this.selected, source] : [source])
+			}
+			this.setAnchor(source)
 		},
 
 		/**
@@ -41,8 +62,7 @@ export const useSelectionStore = defineStore('selection', {
 		 */
 		reset() {
 			Vue.set(this, 'selected', [])
-			Vue.set(this, 'lastSelection', [])
-			Vue.set(this, 'lastSelectedIndex', null)
+			this.setAnchor()
 		},
 	},
 })

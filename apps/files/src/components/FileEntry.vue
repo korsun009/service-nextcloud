@@ -27,14 +27,18 @@
 			:source="source" />
 
 		<!-- Link to file -->
-		<td class="files-list__row-name" data-cy-files-list-row-name>
+		<td
+			class="files-list__row-name"
+			data-cy-files-list-row-name
+			@click.self="onEntrySurfaceClick"
+			@dblclick="onEntryDoubleClick">
 			<!-- Icon or preview -->
 			<FileEntryPreview
 				ref="preview"
 				:source="source"
 				:dragover="dragover"
 				@auxclick.native="execDefaultAction"
-				@click.native="execDefaultAction" />
+				@click.native="onEntryClick" />
 
 			<FileEntryName
 				ref="name"
@@ -42,7 +46,7 @@
 				:extension="extension"
 				:source="source"
 				@auxclick.native="execDefaultAction"
-				@click.native="execDefaultAction" />
+				@click.native="onEntryClick" />
 		</td>
 
 		<!-- Actions -->
@@ -59,7 +63,8 @@
 			:title="mime"
 			class="files-list__row-mime"
 			data-cy-files-list-row-mime
-			@click="openDetailsIfAvailable">
+			@click="onEntryMetadataClick"
+			@dblclick="onEntryDoubleClick">
 			<span>{{ mime }}</span>
 		</td>
 
@@ -69,7 +74,8 @@
 			:style="sizeOpacity"
 			class="files-list__row-size"
 			data-cy-files-list-row-size
-			@click="openDetailsIfAvailable">
+			@click="onEntryMetadataClick"
+			@dblclick="onEntryDoubleClick">
 			<span>{{ size }}</span>
 		</td>
 
@@ -79,7 +85,8 @@
 			:style="mtimeOpacity"
 			class="files-list__row-mtime"
 			data-cy-files-list-row-mtime
-			@click="openDetailsIfAvailable">
+			@click="onEntryMetadataClick"
+			@dblclick="onEntryDoubleClick">
 			<NcDateTime
 				v-if="mtime"
 				ignore-seconds

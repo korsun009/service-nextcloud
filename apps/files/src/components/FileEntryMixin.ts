@@ -339,6 +339,54 @@ export default defineComponent({
 			event.stopPropagation()
 		},
 
+		isDesktopEntryClick(event: MouseEvent) {
+			if (isPublicShare() || event.button !== 0 || event.detail === 0) {
+				return false
+			}
+
+			const pointerType = (event as PointerEvent).pointerType
+			const sourceCapabilities = (event as MouseEvent & { sourceCapabilities?: { firesTouchEvents: boolean } }).sourceCapabilities
+			return !sourceCapabilities?.firesTouchEvents && (pointerType ? pointerType !== 'touch' : window.matchMedia('(any-pointer: fine)').matches)
+		},
+
+		onEntryClick(event: MouseEvent) {
+			if (!this.isDesktopEntryClick(event)) {
+				this.execDefaultAction(event)
+				return
+			}
+
+			event.preventDefault()
+			event.stopPropagation()
+			if (event.detail !== 1 || this.isRenaming || this.isFailedSource || this.isLoading) {
+				return
+			}
+
+			this.selectionStore.selectEntry(this.nodes, this.source.source as FileSource, {
+				range: event.shiftKey,
+				additive: event.ctrlKey || event.metaKey,
+			})
+		},
+
+		onEntrySurfaceClick(event: MouseEvent) {
+			if (this.isDesktopEntryClick(event)) {
+				this.onEntryClick(event)
+			}
+		},
+
+		onEntryMetadataClick(event: MouseEvent) {
+			if (this.isDesktopEntryClick(event)) {
+				this.onEntryClick(event)
+			} else {
+				this.openDetailsIfAvailable(event)
+			}
+		},
+
+		onEntryDoubleClick(event: MouseEvent) {
+			if (this.isDesktopEntryClick(event) && !event.shiftKey && !event.ctrlKey && !event.metaKey && !this.isLoading) {
+				this.execDefaultAction(event)
+			}
+		},
+
 		execDefaultAction(event: MouseEvent) {
 			// Ignore click if we are renaming
 			if (this.isRenaming) {
