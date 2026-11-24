@@ -1,6 +1,8 @@
 OC.L10N.register(
     "files_sharing",
     {
+    "Copy readable link" : "Afrita læsilegan tengil",
+    "Readable link copied" : "Læsilegur tengill afritaður",
     "File shares" : "Skráasameignir",
     "Downloaded via public link" : "Náð í með almenningstengli",
     "Downloaded by {email}" : "Náð í með {email}",

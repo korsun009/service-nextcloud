@@ -1,6 +1,8 @@
 OC.L10N.register(
     "files_sharing",
     {
+    "Copy readable link" : "Kopiraj čitljivu poveznicu",
+    "Readable link copied" : "Čitljiva poveznica je kopirana",
     "File shares" : "Dijeljenja datoteke",
     "Downloaded via public link" : "Preuzeto putem javne poveznice",
     "Downloaded by {email}" : "Preuzeo {email}",

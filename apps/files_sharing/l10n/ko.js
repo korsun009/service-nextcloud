@@ -1,6 +1,8 @@
 OC.L10N.register(
     "files_sharing",
     {
+    "Copy readable link" : "읽기 쉬운 링크 복사",
+    "Readable link copied" : "읽기 쉬운 링크가 복사됨",
     "File shares" : "파일 공유",
     "Downloaded via public link" : "공개 링크로 다운로드",
     "Downloaded by {email}" : "{email} 님이 다운로드함",

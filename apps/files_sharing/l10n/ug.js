@@ -1,6 +1,8 @@
 OC.L10N.register(
     "files_sharing",
     {
+    "Copy readable link" : "ئوقۇشچان ئۇلىنىشنى كۆچۈر",
+    "Readable link copied" : "ئوقۇشچان ئۇلىنىش كۆچۈرۈلدى",
     "File shares" : "ھۆججەت ئورتاقلىشىش",
     "Downloaded via public link" : "ئاممىۋى ئۇلىنىش ئارقىلىق چۈشۈرۈلدى",
     "Downloaded by {email}" : "{email} ئارقىلىق چۈشۈرۈلدى",

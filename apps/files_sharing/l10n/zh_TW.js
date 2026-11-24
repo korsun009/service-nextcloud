@@ -1,6 +1,8 @@
 OC.L10N.register(
     "files_sharing",
     {
+    "Copy readable link" : "複製可讀連結",
+    "Readable link copied" : "已複製可讀連結",
     "File shares" : "檔案分享",
     "Downloaded via public link" : "透過公開連結下載",
     "Downloaded by {email}" : "經由 {email} 下載",

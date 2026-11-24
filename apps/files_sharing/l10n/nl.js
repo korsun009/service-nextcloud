@@ -1,6 +1,8 @@
 OC.L10N.register(
     "files_sharing",
     {
+    "Copy readable link" : "Leesbare link kopiëren",
+    "Readable link copied" : "Leesbare link gekopieerd",
     "File shares" : "File shares",
     "Downloaded via public link" : "Gedownload via een openbare link",
     "Downloaded by {email}" : "Gedownload via {email}",

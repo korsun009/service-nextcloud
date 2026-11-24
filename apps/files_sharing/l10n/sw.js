@@ -1,6 +1,8 @@
 OC.L10N.register(
     "files_sharing",
     {
+    "Copy readable link" : "Nakili kiungo kinachosomeka",
+    "Readable link copied" : "Kiungo kinachosomeka kimenakiliwa",
     "File shares" : "Shiriki za faili",
     "Downloaded via public link" : "Pakua kupitia kiungo cha umma",
     "Downloaded by {email}" : "Imepakuliwa na {email}",

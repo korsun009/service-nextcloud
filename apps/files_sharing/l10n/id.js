@@ -1,6 +1,8 @@
 OC.L10N.register(
     "files_sharing",
     {
+    "Copy readable link" : "Salin tautan yang mudah dibaca",
+    "Readable link copied" : "Tautan yang mudah dibaca disalin",
     "File shares" : "Berbagi file",
     "Downloaded via public link" : "Diunduh via tautan publik",
     "Downloaded by {email}" : "Terunduh oleh {email}",

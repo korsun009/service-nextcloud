@@ -1,6 +1,8 @@
 OC.L10N.register(
     "files_sharing",
     {
+    "Copy readable link" : "Kopeeri loetav link",
+    "Readable link copied" : "Loetav link kopeeritud",
     "File shares" : "Jagatud failid",
     "Downloaded via public link" : "Alla laaditud avaliku lingi abil",
     "Downloaded by {email}" : "{email} laadis selle alla",

@@ -1,6 +1,8 @@
 OC.L10N.register(
     "files_sharing",
     {
+    "Copy readable link" : "Kopijuoti skaitomą nuorodą",
+    "Readable link copied" : "Skaitoma nuoroda nukopijuota",
     "File shares" : "Bendrinami failai",
     "Downloaded via public link" : "Atsisiųstas per viešąją nuorodą",
     "Downloaded by {email}" : "Atsisiuntė {email}",

@@ -1,6 +1,8 @@
 OC.L10N.register(
     "files_sharing",
     {
+    "Copy readable link" : "Kopírovať čitateľný odkaz",
+    "Readable link copied" : "Čitateľný odkaz bol skopírovaný",
     "File shares" : "Zdieľané súbory",
     "Downloaded via public link" : "Stiahnuté prostredníctvom verejného odkazu",
     "Downloaded by {email}" : "Stiahol používateľ {email}",

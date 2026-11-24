@@ -1,6 +1,8 @@
 OC.L10N.register(
     "files_sharing",
     {
+    "Copy readable link" : "Αντιγραφή αναγνώσιμου συνδέσμου",
+    "Readable link copied" : "Ο αναγνώσιμος σύνδεσμος αντιγράφηκε",
     "File shares" : "Κοινή χρήση αρχείων",
     "Downloaded via public link" : "Μεταφορτώθηκε μέσω δημόσιου συνδέσμου",
     "Downloaded by {email}" : "Μεταφορτώθηκε από {email}",

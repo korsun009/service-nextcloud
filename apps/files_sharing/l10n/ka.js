@@ -1,6 +1,8 @@
 OC.L10N.register(
     "files_sharing",
     {
+    "Copy readable link" : "წაკითხვადი ბმულის კოპირება",
+    "Readable link copied" : "წაკითხვადი ბმული დაკოპირდა",
     "File shares" : "File shares",
     "Downloaded via public link" : "Downloaded via public link",
     "Downloaded by {email}" : "Downloaded by {email}",

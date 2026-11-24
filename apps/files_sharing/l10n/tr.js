@@ -1,6 +1,8 @@
 OC.L10N.register(
     "files_sharing",
     {
+    "Copy readable link" : "Okunabilir bağlantıyı kopyala",
+    "Readable link copied" : "Okunabilir bağlantı kopyalandı",
     "File shares" : "Dosya paylaşımları",
     "Downloaded via public link" : "Herkese açık bağlantı ile indirildi",
     "Downloaded by {email}" : "{email} tarafından indirildi",

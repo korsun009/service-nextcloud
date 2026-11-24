@@ -1,6 +1,8 @@
 OC.L10N.register(
     "files_sharing",
     {
+    "Copy readable link" : "Copiar vínculo legible",
+    "Readable link copied" : "Vínculo legible copiado",
     "File shares" : "Archivos compartidos",
     "Downloaded via public link" : "Descargado mediante una liga pública",
     "Downloaded by {email}" : "Descargado por {email}",

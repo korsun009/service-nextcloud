@@ -1,6 +1,8 @@
 OC.L10N.register(
     "files_sharing",
     {
+    "Copy readable link" : "Уншихад хялбар холбоосыг хуулах",
+    "Readable link copied" : "Уншихад хялбар холбоос хуулагдсан",
     "File shares" : "Файл түгээлт",
     "Downloaded via public link" : "Нийтийн холбоосоор татагдсан",
     "Downloaded by {email}" : "{email}-р татагдсан",

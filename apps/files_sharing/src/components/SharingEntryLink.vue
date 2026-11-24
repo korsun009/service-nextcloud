@@ -183,6 +183,15 @@
 					{{ t('files_sharing', 'Generate QR code') }}
 				</NcActionButton>
 
+				<NcActionButton
+					:closeAfterClick="true"
+					@click.prevent="copyReadableLink">
+					<template #icon>
+						<NcIconSvgWrapper :path="mdiContentCopy" />
+					</template>
+					{{ t('files_sharing', 'Copy readable link') }}
+				</NcActionButton>
+
 				<NcActionSeparator />
 
 				<!-- external actions -->
@@ -550,6 +559,16 @@ export default {
 		},
 
 		/**
+		 * Return a human-readable public share link for explicit clipboard use.
+		 * Reserved URL delimiters remain encoded by decodeURI.
+		 *
+		 * @return {string}
+		 */
+		readableShareLink() {
+			return decodeURI(this.shareLink)
+		},
+
+		/**
 		 * Tooltip message for actions button
 		 *
 		 * @return {string}
@@ -816,6 +835,16 @@ export default {
 				setTimeout(() => {
 					this.copySuccess = false
 				}, 4000)
+			}
+		},
+
+		async copyReadableLink() {
+			try {
+				await navigator.clipboard.writeText(this.readableShareLink)
+				showSuccess(t('files_sharing', 'Readable link copied'))
+			} catch (error) {
+				logger.debug('Failed to copy readable share link', { error })
+				window.prompt(t('files_sharing', 'Your browser does not support copying, please copy the link manually:'), this.readableShareLink)
 			}
 		},
 

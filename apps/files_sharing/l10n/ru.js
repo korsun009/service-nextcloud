@@ -1,6 +1,8 @@
 OC.L10N.register(
     "files_sharing",
     {
+    "Copy readable link" : "Копировать читаемую ссылку",
+    "Readable link copied" : "Читаемая ссылка скопирована",
     "File shares" : "Обмен файлами",
     "Downloaded via public link" : "Скачано по общедоступной ссылке",
     "Downloaded by {email}" : "Скачано {email}",

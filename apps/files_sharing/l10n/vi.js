@@ -1,6 +1,8 @@
 OC.L10N.register(
     "files_sharing",
     {
+    "Copy readable link" : "Sao chép liên kết dễ đọc",
+    "Readable link copied" : "Đã sao chép liên kết dễ đọc",
     "File shares" : "Tệp chia sẻ",
     "Downloaded via public link" : "Tải xuống qua liên kết",
     "Downloaded by {email}" : "Tải xuống bởi {email}",

@@ -1,6 +1,8 @@
 OC.L10N.register(
     "files_sharing",
     {
+    "Copy readable link" : "ສຳເນົາລິ້ງທີ່ອ່ານງ່າຍ",
+    "Readable link copied" : "ສຳເນົາລິ້ງທີ່ອ່ານງ່າຍແລ້ວ",
     "File shares" : "ການແບ່ງປັນໄຟລ໌",
     "Downloaded via public link" : "ດາວໂຫຼດຜ່ານລິງສາທາລະນະ",
     "Downloaded by {email}" : "ດາວໂຫຼດໂດຍ {email}",

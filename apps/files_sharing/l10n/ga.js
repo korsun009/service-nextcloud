@@ -1,6 +1,8 @@
 OC.L10N.register(
     "files_sharing",
     {
+    "Copy readable link" : "Cóipeáil an nasc inléite",
+    "Readable link copied" : "Cóipeáladh an nasc inléite",
     "File shares" : "Comhroinnt",
     "Downloaded via public link" : "Íoslódáil trí nasc poiblí",
     "Downloaded by {email}" : "Íoslódáilte ag {email}",

@@ -1,6 +1,8 @@
 OC.L10N.register(
     "files_sharing",
     {
+    "Copy readable link" : "Kopiatu esteka irakurgarria",
+    "Readable link copied" : "Esteka irakurgarria kopiatu da",
     "File shares" : "Fitxategi partekatzeak",
     "Downloaded via public link" : "Esteka publikoaren bidez deskargatuta",
     "Downloaded by {email}" : "{email} erabiltzaileak deskargatua",

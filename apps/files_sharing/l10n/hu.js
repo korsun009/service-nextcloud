@@ -1,6 +1,8 @@
 OC.L10N.register(
     "files_sharing",
     {
+    "Copy readable link" : "Olvasható hivatkozás másolása",
+    "Readable link copied" : "Olvasható hivatkozás másolva",
     "File shares" : "Fájlmegosztások",
     "Downloaded via public link" : "Letöltve nyilvános hivatkozással",
     "Downloaded by {email}" : "Letöltötte: {email}",
