@@ -184,6 +184,7 @@ trait CommonSettingsTrait {
 			$templateParams['activeSectionType'] = $type;
 		}
 
+		Util::addTranslations(Application::APP_ID, init: true);
 		Util::addScript(Application::APP_ID, 'main', prepend: true);
 		return new TemplateResponse('settings', 'settings/frame', $templateParams);
 	}
