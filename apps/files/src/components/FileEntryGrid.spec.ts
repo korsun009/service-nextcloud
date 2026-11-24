@@ -11,6 +11,7 @@ import { nextTick } from 'vue'
 import FileEntryGrid from './FileEntryGrid.vue'
 import router from '../router/router.ts'
 import { useActiveStore } from '../store/active.ts'
+import { useSelectionStore } from '../store/selection.ts'
 
 // useFileListWidth builds its ResizeObserver while the module is evaluated, so
 // the stub has to exist before the import chain runs. jsdom-testing-mocks sets
@@ -65,5 +66,28 @@ describe('FileEntryGrid.vue', () => {
 		await nextTick()
 
 		expect(wrapper.vm.activeFolder).toBe(nestedFolder)
+	})
+
+	test('highlights the selection instead of the active row', async () => {
+		await router.replace({ name: 'filelist', params: { view: 'files', fileid: '41' } })
+		const pinia = createTestingPinia({ createSpy: vi.fn })
+		const entries = [nestedFolder, source]
+		const wrappers = entries.map((node) => shallowMount(FileEntryGrid, {
+			propsData: { source: node, nodes: entries },
+			mocks: { t: (_: string, text: string) => text },
+			router,
+			pinia,
+		}))
+
+		try {
+			expect(wrappers[0]!.classes()).toContain('files-list__row--active')
+			useSelectionStore(pinia).selected = [source.source]
+			await nextTick()
+
+			expect(wrappers[0]!.classes()).not.toContain('files-list__row--active')
+			expect(wrappers[1]!.classes()).toContain('files-list__row--active')
+		} finally {
+			wrappers.forEach((wrapper) => wrapper.destroy())
+		}
 	})
 })

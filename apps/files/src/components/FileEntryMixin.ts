@@ -115,6 +115,9 @@ export default defineComponent({
 			return this.isRenaming && this.isNarrow
 		},
 
+		isHighlighted() {
+			return this.selectedFiles.length > 0 ? this.isSelected : this.isActive
+		},
 		isActive() {
 			// Not using activeNode here because we want to
 			// be reactive to the url change directly

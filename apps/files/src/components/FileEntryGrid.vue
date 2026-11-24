@@ -5,7 +5,7 @@
 
 <template>
 	<tr
-		:class="{ 'files-list__row--active': isActive, 'files-list__row--dragover': dragover, 'files-list__row--loading': isLoading }"
+		:class="{ 'files-list__row--active': isHighlighted, 'files-list__row--dragover': dragover, 'files-list__row--loading': isLoading }"
 		data-cy-files-list-row
 		:data-cy-files-list-row-fileid="fileid"
 		:data-cy-files-list-row-name="source.basename"

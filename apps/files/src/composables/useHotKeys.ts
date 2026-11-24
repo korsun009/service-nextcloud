@@ -33,7 +33,9 @@ export function useHotKeys(): void {
 			: action.hotkey.key
 
 		logger.debug(`Register hotkey for action "${action.id}"`)
-		useHotKey(key, () => executeAction(action, 'hotkey'), {
+		const isDelete = key === 'Delete' && action.destructive
+		useHotKey(isDelete ? isPlainDelete : key, () => executeAction(action, 'hotkey'), {
+			allowInInput: isDelete,
 			stop: true,
 			prevent: true,
 			alt: action.hotkey.alt,
@@ -75,4 +77,23 @@ export function useHotKeys(): void {
 		logger.debug('Toggling grid view', { old: value, new: !value })
 		userConfigStore.update('grid_view', !value)
 	}
+}
+
+/**
+ * Delete also works on a selection checkbox. Leave editable fields to the browser.
+ *
+ * @param event The keyboard event
+ */
+function isPlainDelete(event: KeyboardEvent): boolean {
+	if (event.key !== 'Delete' || event.isComposing || event.defaultPrevented
+		|| event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) {
+		return false
+	}
+
+	const target = event.target
+	if (target instanceof HTMLInputElement) {
+		return target.type === 'checkbox'
+	}
+	return target instanceof HTMLElement && !target.isContentEditable
+		&& !(target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement)
 }

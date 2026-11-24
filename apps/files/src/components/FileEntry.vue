@@ -8,7 +8,7 @@
 		:class="{
 			'files-list__row--dragover': dragover,
 			'files-list__row--loading': isLoading,
-			'files-list__row--active': isActive,
+			'files-list__row--active': isHighlighted,
 		}"
 		data-cy-files-list-row
 		:data-cy-files-list-row-fileid="fileid"

@@ -15,6 +15,7 @@ import { action as deleteAction } from '../actions/deleteAction.ts'
 import { useActiveStore } from '../store/active.ts'
 import { useFilesStore } from '../store/files.ts'
 import { getPinia } from '../store/index.ts'
+import { useSelectionStore } from '../store/selection.ts'
 import { useUserConfigStore } from '../store/userconfig.ts'
 import { useHotKeys } from './useHotKeys.ts'
 
@@ -46,6 +47,7 @@ vi.mock('vue-router/composables', () => ({
 }))
 
 let file: File
+let folder: Folder
 const view = {
 	id: 'files',
 	name: 'Files',
@@ -69,13 +71,13 @@ beforeAll(() => {
 		...router,
 		goToRoute: vi.fn(),
 	}
+	registerFileAction(deleteAction)
 })
 
 describe('HotKeysService testing', () => {
 	const activeStore = useActiveStore(getPinia())
 
 	let initialState: HTMLInputElement
-	let component: ReturnType<typeof mount>
 
 	enableAutoDestroy(afterEach)
 
@@ -89,16 +91,18 @@ describe('HotKeysService testing', () => {
 
 		// Make sure the action spies are reset before each test
 		// (mocks are not cleared automatically with the vitest version used here)
-		vi.mocked(deleteAction.exec).mockClear()
+		vi.mocked(deleteAction.exec).mockClear().mockResolvedValue(null)
+		vi.mocked(deleteAction.execBatch!).mockClear()
+		useSelectionStore(getPinia()).reset()
 		vi.mocked(deleteAction.enabled!).mockClear()
 
 		// Make sure the file is reset before each test
 		file = new File({
 			id: 2,
-			source: 'https://cloud.domain.com/remote.php/dav/files/admin/foobar.txt',
+			source: 'https://cloud.domain.com/remote.php/dav/files/admin/archive.zip',
 			root: '/files/admin',
 			owner: 'admin',
-			mime: 'text/plain',
+			mime: 'application/zip',
 			permissions: Permission.ALL,
 		})
 
@@ -112,10 +116,18 @@ describe('HotKeysService testing', () => {
 
 		const files = useFilesStore(getPinia())
 		files.setRoot({ service: 'files', root })
+		folder = new Folder({
+			id: 3,
+			source: 'https://cloud.domain.com/remote.php/dav/files/admin/archive',
+			root: '/files/admin',
+			owner: 'admin',
+			permissions: Permission.ALL,
+		})
+		files.updateNodes([file, folder])
 
 		// Setting the view first as it reset the active node
 		activeStore.activeView = view
-		activeStore.activeNode = file
+		activeStore.activeNode = folder
 		activeStore.activeFolder = root
 
 		// @ts-expect-error mocking for tests
@@ -128,37 +140,75 @@ describe('HotKeysService testing', () => {
 		})))
 		document.body.appendChild(initialState)
 
-		component = mount(TestComponent)
+		mount(TestComponent)
 	})
 
-	// tests for register action handling
+	it('uses the visibly selected ZIP instead of the active folder', () => {
+		useSelectionStore(getPinia()).set([file.source])
 
-	it('registeres actions', () => {
-		component.destroy()
-		registerFileAction(deleteAction)
-		component = mount(TestComponent)
+		dispatchEvent({ key: 'Delete' })
 
-		dispatchEvent({ key: 'Delete', code: 'Delete' })
-
-		// Modifier keys should not trigger the action
-		dispatchEvent({ key: 'Delete', code: 'Delete', ctrlKey: true })
-		dispatchEvent({ key: 'Delete', code: 'Delete', altKey: true })
-		dispatchEvent({ key: 'Delete', code: 'Delete', shiftKey: true })
-		dispatchEvent({ key: 'Delete', code: 'Delete', metaKey: true })
-
-		expect(deleteAction.enabled).toHaveReturnedWith(true)
-		expect(deleteAction.exec).toHaveBeenCalledOnce()
+		expect(deleteAction.exec).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+			nodes: [file],
+			trigger: 'hotkey',
+		}))
 	})
 
-	it('passes the hotkey trigger to the action', () => {
-		component.destroy()
-		registerFileAction(deleteAction)
-		component = mount(TestComponent)
+	it('deletes the selection when there is no active row', () => {
+		activeStore.activeNode = undefined
+		useSelectionStore(getPinia()).set([file.source])
 
-		dispatchEvent({ key: 'Delete', code: 'Delete' })
+		dispatchEvent({ key: 'Delete' })
 
-		expect(deleteAction.exec).toHaveBeenCalledOnce()
-		expect(deleteAction.exec).toHaveBeenCalledWith(expect.objectContaining({ trigger: 'hotkey' }))
+		expect(deleteAction.exec).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ nodes: [file] }))
+	})
+
+	it('does not delete an active but unselected folder', () => {
+		dispatchEvent({ key: 'Delete' })
+
+		expect(deleteAction.exec).not.toHaveBeenCalled()
+		expect(deleteAction.execBatch).not.toHaveBeenCalled()
+	})
+
+	it('passes the full selection to the batch action', () => {
+		useSelectionStore(getPinia()).set([file.source, folder.source])
+		vi.mocked(deleteAction.execBatch!).mockResolvedValueOnce([null, null])
+
+		dispatchEvent({ key: 'Delete' })
+
+		expect(deleteAction.exec).not.toHaveBeenCalled()
+		expect(deleteAction.execBatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+			nodes: [file, folder],
+			trigger: 'hotkey',
+		}))
+	})
+
+	it('handles Delete on a focused checkbox without intercepting text editing', () => {
+		useSelectionStore(getPinia()).set([file.source])
+		const input = document.createElement('input')
+		document.body.appendChild(input)
+
+		try {
+			const textDelete = new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true })
+			input.dispatchEvent(textDelete)
+			expect(textDelete.defaultPrevented).toBe(false)
+			expect(deleteAction.exec).not.toHaveBeenCalled()
+
+			input.type = 'checkbox'
+			input.focus()
+			input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }))
+			expect(deleteAction.exec).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ nodes: [file] }))
+		} finally {
+			input.remove()
+		}
+	})
+
+	it.each(['ctrlKey', 'altKey', 'shiftKey', 'metaKey'])('does not handle Delete with %s', (modifier) => {
+		useSelectionStore(getPinia()).set([file.source])
+
+		dispatchEvent({ key: 'Delete', [modifier]: true })
+
+		expect(deleteAction.exec).not.toHaveBeenCalled()
 	})
 
 	// actions implemented by the composable
