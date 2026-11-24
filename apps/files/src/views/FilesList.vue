@@ -93,7 +93,8 @@
 			:current-folder="currentFolder"
 			:current-view="currentView"
 			:nodes="dirContentsSorted"
-			:summary="summary">
+			:summary="summary"
+			@clear-selection="clearSelection">
 			<template #empty>
 				<!-- Initial loading -->
 				<NcLoadingIcon
@@ -162,7 +163,7 @@ import type { UserConfig } from '../types.ts'
 
 import { showError, showSuccess, showWarning } from '@nextcloud/dialogs'
 import { emit, subscribe, unsubscribe } from '@nextcloud/event-bus'
-import { Permission, sortNodes } from '@nextcloud/files'
+import { FileType, Permission, sortNodes } from '@nextcloud/files'
 import { loadState } from '@nextcloud/initial-state'
 import { translate as t } from '@nextcloud/l10n'
 import { dirname, join } from '@nextcloud/paths'
@@ -202,7 +203,7 @@ import { useUserConfigStore } from '../store/userconfig.ts'
 import { useViewConfigStore } from '../store/viewConfig.ts'
 import { humanizeWebDAVError } from '../utils/davUtils.ts'
 import { defaultView } from '../utils/filesViews.ts'
-import { getSummaryFor } from '../utils/fileUtils.ts'
+import { getFolderOnReturn, getSummaryFor, takeOpenedFile } from '../utils/fileUtils.ts'
 import { logger } from '../utils/logger.ts'
 
 export default defineComponent({
@@ -314,12 +315,18 @@ export default defineComponent({
 			error: null as string | null,
 			controller: new AbortController(),
 			promise: null as Promise<ContentsWithRoot> | null,
+			returnFolder: null as string | null,
+			returnFile: takeOpenedFile(),
 
 			dirContentsFiltered: [] as INode[],
 		}
 	},
 
 	computed: {
+		viewLocation() {
+			return { view: this.currentView?.id, directory: this.directory }
+		},
+
 		/**
 		 * Get a callback function for the uploader to fetch directory contents for conflict resolution
 		 */
@@ -470,27 +477,21 @@ export default defineComponent({
 			}
 		},
 
-		currentView(newView, oldView) {
-			if (newView?.id === oldView?.id) {
+		viewLocation(to, from) {
+			if (to.view === from.view && to.directory === from.directory) {
 				return
 			}
 
-			logger.debug('View changed', { newView, oldView })
-			this.selectionStore.reset()
-			this.fetchContent()
-		},
-
-		directory(newDir, oldDir) {
-			logger.debug('Directory changed', { newDir, oldDir })
-			// TODO: preserve selection on browsing?
-			this.selectionStore.reset()
+			this.clearSelection()
+			if (to.view === from.view) {
+				this.returnFolder = getFolderOnReturn(to.directory, from.directory)
+			}
 			this.sidebar.close()
 			this.fetchContent()
 
-			// Scroll to top, force virtual scroller to re-render
-			const filesListVirtual = this.$refs?.filesListVirtual as ComponentPublicInstance<typeof FilesListVirtual> | undefined
-			if (filesListVirtual?.$el) {
-				filesListVirtual.$el.scrollTop = 0
+			const fileList = this.$refs.filesListVirtual as ComponentPublicInstance<typeof FilesListVirtual> | undefined
+			if (fileList?.$el) {
+				fileList.$el.scrollTop = 0
 			}
 		},
 
@@ -534,6 +535,34 @@ export default defineComponent({
 	},
 
 	methods: {
+		clearSelection() {
+			this.returnFolder = null
+			this.returnFile = null
+			this.selectionStore.reset()
+		},
+
+		restoreSelection() {
+			const { returnFolder, returnFile } = this
+			this.returnFolder = null
+			this.returnFile = null
+			if ((!returnFolder && !returnFile) || this.selectionStore.selected.length > 0) {
+				return
+			}
+
+			const item = this.dirContentsSorted.find((node) => returnFolder
+				? node.type === FileType.Folder && node.basename === returnFolder
+				: node.source === returnFile)
+			if (!item) {
+				return
+			}
+
+			this.selectionStore.set([item.source])
+			this.selectionStore.setAnchor(item.source)
+			this.activeStore.activeNode = item
+			const fileList = this.$refs.filesListVirtual as ComponentPublicInstance<typeof FilesListVirtual> | undefined
+			fileList?.scrollToFile(item.fileid ?? null, false)
+		},
+
 		onUpdateSearch({ query, scope }) {
 			if (query && scope !== 'filter') {
 				this.debouncedFetchContent()
@@ -570,9 +599,13 @@ export default defineComponent({
 
 			// Fetch the current dir contents
 			this.controller = new AbortController()
-			this.promise = currentView.getContents(dir, { signal: this.controller.signal })
+			const request = currentView.getContents(dir, { signal: this.controller.signal })
+			this.promise = request
 			try {
-				const { folder, contents } = await this.promise
+				const { folder, contents } = await request
+				if (this.promise !== request || this.directory !== dir || this.currentView?.id !== currentView.id) {
+					return
+				}
 				logger.debug('Fetched contents', { dir, folder, contents })
 
 				// Update store
@@ -603,11 +636,23 @@ export default defineComponent({
 				})
 
 				this.activeStore.activeFolder = folder
+				if (this.returnFolder || this.returnFile) {
+					await this.$nextTick()
+					if (this.promise === request && this.directory === dir && this.currentView?.id === currentView.id) {
+						this.restoreSelection()
+					}
+				}
 			} catch (error) {
+				if (this.promise !== request) {
+					return
+				}
 				logger.error('Error while fetching content', { error })
 				this.error = humanizeWebDAVError(error)
 			} finally {
-				this.loading = false
+				if (this.promise === request) {
+					this.promise = null
+					this.loading = false
+				}
 			}
 		},
 

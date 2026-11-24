@@ -17,6 +17,7 @@ import Vue, { computed, defineComponent } from 'vue'
 import { action as sidebarAction } from '../actions/sidebarAction.ts'
 import { dataTransferToFileTree, onDropExternalFiles, onDropInternalFiles } from '../services/DropService.ts'
 import { getDragAndDropPreview } from '../utils/dragUtils.ts'
+import { filesPreviewStateKey, rememberOpenedFile } from '../utils/fileUtils.ts'
 import { hashCode } from '../utils/hashUtils.ts'
 import { logger } from '../utils/logger.ts'
 import { isDownloadable } from '../utils/permissions.ts'
@@ -36,6 +37,10 @@ export default defineComponent({
 		isMtimeAvailable: {
 			type: Boolean,
 			default: false,
+		},
+		keyboardFileId: {
+			type: Number,
+			default: null,
 		},
 		compact: {
 			type: Boolean,
@@ -115,9 +120,6 @@ export default defineComponent({
 			return this.isRenaming && this.isNarrow
 		},
 
-		isHighlighted() {
-			return this.selectedFiles.length > 0 ? this.isSelected : this.isActive
-		},
 		isActive() {
 			// Not using activeNode here because we want to
 			// be reactive to the url change directly
@@ -343,7 +345,7 @@ export default defineComponent({
 		},
 
 		isDesktopEntryClick(event: MouseEvent) {
-			if (isPublicShare() || event.button !== 0 || event.detail === 0) {
+			if (!this.userConfigStore.userConfig.select_on_click || isPublicShare() || event.button !== 0 || event.detail === 0) {
 				return false
 			}
 
@@ -429,8 +431,36 @@ export default defineComponent({
 			// every special case handled so just execute the default action
 			event.preventDefault()
 			event.stopPropagation()
-			// Execute the first default action if any
-			this.defaultFileAction.exec({
+			this.openDefaultAction()
+		},
+
+		openDefaultAction() {
+			const action = this.defaultFileAction
+			if (!action || this.isRenaming || this.isFailedSource || this.isLoading) {
+				return
+			}
+			if (!isPublicShare() && this.source.type === FileType.File && action.id !== 'download') {
+				this.selectionStore.set([this.source.source])
+				this.selectionStore.setAnchor(this.source.source)
+				rememberOpenedFile(this.source.source)
+			}
+
+			const router = window.OCP?.Files?.Router
+			if (action.id === 'view' && router && this.fileid && !isPublicShare()) {
+				const fileid = String(this.fileid)
+				const query = { ...router.query }
+				delete query.opendetails
+				router.goToRoute(null, { ...router.params, fileid }, { ...query, openfile: 'true' })
+					.then(() => {
+						if (router.params.fileid === fileid && router.query.openfile === 'true') {
+							window.history.replaceState({ ...window.history.state, [filesPreviewStateKey]: true }, '')
+						}
+					})
+					.catch((error) => logger.error('Could not open the file preview', { error }))
+				return
+			}
+
+			action.exec({
 				nodes: [this.source],
 				folder: this.activeFolder!,
 				contents: this.nodes,

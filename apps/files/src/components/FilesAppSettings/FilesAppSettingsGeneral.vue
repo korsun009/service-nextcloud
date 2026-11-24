@@ -36,6 +36,13 @@ const store = useUserConfigStore()
 				@update:modelValue="store.update('folder_tree', $event)" />
 		</NcFormBox>
 		<NcRadioGroup
+			:model-value="store.userConfig.select_on_click ? 'select' : 'open'"
+			:label="t('files', 'Mouse clicks')"
+			@update:modelValue="store.update('select_on_click', $event === 'select')">
+			<NcRadioGroupButton :label="t('files', 'Single click opens')" value="open" />
+			<NcRadioGroupButton :label="t('files', 'Single click selects')" value="select" />
+		</NcRadioGroup>
+		<NcRadioGroup
 			v-model="store.userConfig.default_view"
 			:label="t('files', 'Default view')"
 			@update:modelValue="store.update('default_view', $event)">

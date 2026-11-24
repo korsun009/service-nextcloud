@@ -12,6 +12,7 @@ import FileEntryGrid from './FileEntryGrid.vue'
 import router from '../router/router.ts'
 import { useActiveStore } from '../store/active.ts'
 import { useSelectionStore } from '../store/selection.ts'
+import { useUserConfigStore } from '../store/userconfig.ts'
 
 // useFileListWidth builds its ResizeObserver while the module is evaluated, so
 // the stub has to exist before the import chain runs. jsdom-testing-mocks sets
@@ -80,7 +81,7 @@ describe('FileEntryGrid.vue', () => {
 		}))
 
 		try {
-			expect(wrappers[0]!.classes()).toContain('files-list__row--active')
+			expect(wrappers[0]!.classes()).not.toContain('files-list__row--active')
 			useSelectionStore(pinia).selected = [source.source]
 			await nextTick()
 
@@ -88,6 +89,35 @@ describe('FileEntryGrid.vue', () => {
 			expect(wrappers[1]!.classes()).toContain('files-list__row--active')
 		} finally {
 			wrappers.forEach((wrapper) => wrapper.destroy())
+		}
+	})
+
+	test('uses the configured mouse mode', () => {
+		const pinia = createTestingPinia({ createSpy: vi.fn })
+		const wrapper = shallowMount(FileEntryGrid, {
+			propsData: { source, nodes: [source] },
+			mocks: { t: (_: string, text: string) => text },
+			router,
+			pinia,
+		})
+		const config = useUserConfigStore(pinia)
+		const selection = useSelectionStore(pinia)
+		const open = vi.spyOn(wrapper.vm, 'execDefaultAction').mockImplementation(() => {})
+		const click = new MouseEvent('click', { button: 0, detail: 1, shiftKey: true })
+		Object.defineProperty(click, 'pointerType', { value: 'mouse' })
+
+		try {
+			config.userConfig.select_on_click = false
+			wrapper.vm.onEntryClick(click)
+			expect(open).toHaveBeenCalledOnce()
+			expect(selection.selectEntry).not.toHaveBeenCalled()
+
+			config.userConfig.select_on_click = true
+			wrapper.vm.onEntryClick(click)
+			expect(open).toHaveBeenCalledOnce()
+			expect(selection.selectEntry).toHaveBeenCalledWith([source], source.source, { range: true, additive: false })
+		} finally {
+			wrapper.destroy()
 		}
 	})
 })

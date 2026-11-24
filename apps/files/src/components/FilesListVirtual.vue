@@ -13,10 +13,13 @@
 			isMimeAvailable,
 			isMtimeAvailable,
 			isSizeAvailable,
+			keyboardFileId,
 			nodes,
 		}"
 		:scroll-to-index="scrollToIndex"
-		:caption="caption">
+		:caption="caption"
+		@click.native="onBackgroundClick"
+		@pointerdown.native="keyboardFileId = null">
 		<!-- eslint-disable-next-line vue/singleline-html-element-content-newline -- no space allowed as otherwise `:empty` css selector does not trigger! -->
 		<template #filters><FileListFilterToSearch /><FileListFilterChips /></template>
 
@@ -177,6 +180,7 @@ export default defineComponent({
 			FileEntry,
 			FileEntryGrid,
 			scrollToIndex: 0,
+			keyboardFileId: null as number | null,
 		}
 	},
 
@@ -212,24 +216,24 @@ export default defineComponent({
 		isEmpty() {
 			return this.nodes.length === 0
 		},
+
+		openRequest() {
+			return [this.fileId, this.openFile, this.openDetails]
+		},
 	},
 
 	watch: {
+		currentFolder() {
+			this.keyboardFileId = null
+		},
+
 		// If nodes gets populated and we have a fileId,
 		// an openFile or openDetails, we fire the appropriate actions.
 		isEmpty() {
 			this.handleOpenQueries()
 		},
 
-		fileId() {
-			this.handleOpenQueries()
-		},
-
-		openFile() {
-			this.handleOpenQueries()
-		},
-
-		openDetails() {
+		openRequest() {
 			this.handleOpenQueries()
 		},
 	},
@@ -258,6 +262,12 @@ export default defineComponent({
 	},
 
 	methods: {
+		onBackgroundClick(event: MouseEvent) {
+			if (event.target instanceof HTMLElement && event.target.hasAttribute('data-files-selection-background')) {
+				this.$emit('clear-selection')
+			}
+		},
+
 		handleOpenQueries() {
 			// If the list is empty, or we don't have a fileId,
 			// there's nothing to be done.
@@ -454,6 +464,7 @@ export default defineComponent({
 
 		async setActiveNode(node: INode & { fileid: number }) {
 			logger.debug('Navigating to file ' + node.path, { node, fileid: node.fileid })
+			this.keyboardFileId = node.fileid
 			this.scrollToFile(node.fileid)
 
 			// Remove openfile and opendetails from the URL
@@ -507,8 +518,7 @@ export default defineComponent({
 			/* Hover effect on tbody lines only */
 			tr {
 				contain: strict;
-				&:hover,
-				&:focus {
+				&:hover {
 					background-color: var(--color-background-dark);
 				}
 			}
@@ -659,7 +669,7 @@ export default defineComponent({
 		}
 
 		.files-list__row {
-			&:hover, &:focus, &:active, &--active, &--dragover {
+			&:hover, &--active, &--dragover {
 				// WCAG AA compliant
 				background-color: var(--color-background-hover);
 				// text-maxcontrast have been designed to pass WCAG AA over
@@ -673,6 +683,11 @@ export default defineComponent({
 				.favorite-marker-icon svg path {
 					stroke: var(--color-background-hover);
 				}
+			}
+
+			&--keyboard-target {
+				outline: 2px solid var(--color-main-text);
+				outline-offset: -2px;
 			}
 
 			&--dragover * {

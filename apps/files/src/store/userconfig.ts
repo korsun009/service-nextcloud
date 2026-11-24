@@ -18,6 +18,7 @@ const initialUserConfig = loadState<UserConfig>('files', 'config', {
 	default_view: 'files',
 	folder_tree: true,
 	grid_view: false,
+	select_on_click: false,
 	show_files_extensions: true,
 	show_hidden: false,
 	show_mime_column: true,

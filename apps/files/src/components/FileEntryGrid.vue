@@ -5,12 +5,19 @@
 
 <template>
 	<tr
-		:class="{ 'files-list__row--active': isHighlighted, 'files-list__row--dragover': dragover, 'files-list__row--loading': isLoading }"
+		:class="{
+			'files-list__row--active': isSelected,
+			'files-list__row--keyboard-target': keyboardFileId === fileid,
+			'files-list__row--dragover': dragover,
+			'files-list__row--loading': isLoading,
+		}"
 		data-cy-files-list-row
 		:data-cy-files-list-row-fileid="fileid"
 		:data-cy-files-list-row-name="source.basename"
 		:draggable="canDrag"
 		class="files-list__row"
+		@click.self="onEntrySurfaceClick"
+		@dblclick.self="onEntryDoubleClick"
 		@contextmenu="onRightClick"
 		@dragover="onDragOver"
 		@dragleave="onDragLeave"
@@ -92,6 +99,7 @@ import { useDragAndDropStore } from '../store/dragging.ts'
 import { useFilesStore } from '../store/files.ts'
 import { useRenamingStore } from '../store/renaming.ts'
 import { useSelectionStore } from '../store/selection.ts'
+import { useUserConfigStore } from '../store/userconfig.ts'
 import FileEntryMixin from './FileEntryMixin.ts'
 
 export default defineComponent({
@@ -144,6 +152,7 @@ export default defineComponent({
 			filesStore,
 			renamingStore,
 			selectionStore,
+			userConfigStore: useUserConfigStore(),
 		}
 	},
 

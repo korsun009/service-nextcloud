@@ -8,7 +8,8 @@
 		:class="{
 			'files-list__row--dragover': dragover,
 			'files-list__row--loading': isLoading,
-			'files-list__row--active': isHighlighted,
+			'files-list__row--active': isSelected,
+			'files-list__row--keyboard-target': keyboardFileId === fileid,
 		}"
 		data-cy-files-list-row
 		:data-cy-files-list-row-fileid="fileid"
@@ -132,6 +133,7 @@ import { useDragAndDropStore } from '../store/dragging.ts'
 import { useFilesStore } from '../store/files.ts'
 import { useRenamingStore } from '../store/renaming.ts'
 import { useSelectionStore } from '../store/selection.ts'
+import { useUserConfigStore } from '../store/userconfig.ts'
 import FileEntryMixin from './FileEntryMixin.ts'
 
 export default defineComponent({
@@ -196,6 +198,7 @@ export default defineComponent({
 			filesStore,
 			renamingStore,
 			selectionStore,
+			userConfigStore: useUserConfigStore(),
 		}
 	},
 
@@ -292,19 +295,14 @@ export default defineComponent({
 
 		triggerDefaultAction(event?: KeyboardEvent) {
 			// Don't react to the event if the file row is not active
-			if (!this.isActive) {
+			if (this.selectedFiles.length > 0 ? this.selectedFiles.length !== 1 || !this.isSelected : !this.isActive) {
 				return
 			}
 
 			event?.preventDefault()
 			event?.stopPropagation()
 
-			this.defaultFileAction?.exec({
-				nodes: [this.source],
-				folder: this.activeFolder!,
-				contents: this.nodes,
-				view: this.activeView!,
-			})
+			this.openDefaultAction()
 		},
 
 		adaptColumnRenderToCustomElementRender(column) {

@@ -7,6 +7,7 @@
 		class="files-list"
 		:class="{ 'files-list--grid': gridMode }"
 		data-cy-files-list
+		data-files-selection-background
 		@scroll.passive="onScroll">
 		<!-- Header -->
 		<div ref="before" class="files-list__before">
@@ -19,7 +20,8 @@
 
 		<div
 			v-if="dataSources.length === 0"
-			class="files-list__empty">
+			class="files-list__empty"
+			data-files-selection-background>
 			<slot name="empty" />
 		</div>
 
@@ -27,6 +29,7 @@
 			:aria-hidden="dataSources.length === 0"
 			:inert="dataSources.length === 0"
 			class="files-list__table"
+			data-files-selection-background
 			:class="{
 				'files-list__table--hidden': dataSources.length === 0,
 			}">
@@ -44,7 +47,8 @@
 			<tbody
 				:style="tbodyStyle"
 				class="files-list__tbody"
-				data-cy-files-list-tbody>
+				data-cy-files-list-tbody
+				data-files-selection-background>
 				<component
 					:is="dataComponent"
 					v-for="({ key, item }, i) in renderedItems"

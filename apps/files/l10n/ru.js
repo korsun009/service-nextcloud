@@ -434,6 +434,17 @@ OC.L10N.register(
     "No entries found in this folder" : "В этой папке ничего не найдено",
     "Select all" : "Выбрать всё",
     "Upload too large" : "Файл слишком велик",
-    "The files you are trying to upload exceed the maximum size for file uploads on this server." : "Размер файлов превышает максимально допустимый для загрузки на этот сервер."
+    "The files you are trying to upload exceed the maximum size for file uploads on this server." : "Размер файлов превышает максимально допустимый для загрузки на этот сервер.",
+    "Mouse clicks" : "Клики мышью",
+    "Single click opens" : "Один клик открывает",
+    "Single click selects" : "Один клик выделяет",
+    "Click a checkbox to select or deselect an item." : "Нажмите на чекбокс, чтобы выделить объект или снять выделение.",
+    "Click an item to select it. Double-click to open it." : "Один клик по объекту выделяет его, двойной — открывает.",
+    "Hold Shift while clicking an item to select a range." : "Чтобы выделить диапазон, нажмите на объект, удерживая Shift.",
+    "Hold Ctrl or Command while clicking an item to add it to or remove it from the selection." : "Чтобы добавить объект к выделению или убрать его, нажмите на него, удерживая Ctrl или ⌘.",
+    "Click an item to open it." : "Один клик по имени или значку открывает объект.",
+    "Hold Shift while clicking a checkbox to select a range." : "Чтобы выделить диапазон, нажмите на чекбокс, удерживая Shift.",
+    "Hold Ctrl or Command while clicking a name or icon to open it in a new tab." : "Чтобы открыть объект в новой вкладке, нажмите на имя или значок, удерживая Ctrl или ⌘.",
+    "Click an empty area of the file list to clear selection." : "Нажмите на свободное место в списке или сетке, чтобы снять выделение."
 },
 "nplurals=4; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<12 || n%100>14) ? 1 : n%10==0 || (n%10>=5 && n%10<=9) || (n%100>=11 && n%100<=14)? 2 : 3);");

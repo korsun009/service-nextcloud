@@ -39,6 +39,11 @@ class UserConfig {
 			'allowed' => [true, false],
 		],
 		[
+			'key' => 'select_on_click',
+			'default' => false,
+			'allowed' => [true, false],
+		],
+		[
 			// Whether to show the "confirm file deletion" warning
 			'key' => 'show_dialog_deletion',
 			'default' => false,

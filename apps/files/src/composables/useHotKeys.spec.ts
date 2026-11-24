@@ -17,6 +17,7 @@ import { useFilesStore } from '../store/files.ts'
 import { getPinia } from '../store/index.ts'
 import { useSelectionStore } from '../store/selection.ts'
 import { useUserConfigStore } from '../store/userconfig.ts'
+import { filesPreviewStateKey } from '../utils/fileUtils.ts'
 import { useHotKeys } from './useHotKeys.ts'
 
 // this is the mocked current route
@@ -26,7 +27,7 @@ const route = vi.hoisted(() => ({
 		fileId: 123,
 	},
 	query: {
-		openFile: 'false',
+		openfile: 'false',
 		dir: '/parent/dir',
 	},
 }))
@@ -34,6 +35,7 @@ const route = vi.hoisted(() => ({
 // mocked router
 const router = vi.hoisted(() => ({
 	push: vi.fn<(route: Location) => void>(),
+	back: vi.fn(),
 }))
 
 vi.mock('../actions/sidebarAction.ts', { spy: true })
@@ -219,6 +221,37 @@ describe('HotKeysService testing', () => {
 
 		expect(router.push).toHaveBeenCalledOnce()
 		expect(router.push.mock.calls[0][0].query?.dir).toBe('/parent')
+	})
+
+	it('uses Backspace to open the parent folder', () => {
+		dispatchEvent({ key: 'Backspace', code: 'Backspace' })
+
+		expect(router.push).toHaveBeenCalledOnce()
+		expect(router.push.mock.calls[0][0].query?.dir).toBe('/parent')
+	})
+
+	it('uses Backspace to close a file preview opened from Files', () => {
+		const previousState = window.history.state
+		const viewer = document.createElement('div')
+		const editor = document.createElement('textarea')
+		viewer.id = 'viewer'
+		viewer.appendChild(editor)
+		document.body.appendChild(viewer)
+		route.query.openfile = 'true'
+		window.history.replaceState({ [filesPreviewStateKey]: true }, '')
+
+		try {
+			editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }))
+			expect(router.back).not.toHaveBeenCalled()
+
+			viewer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }))
+			expect(router.back).toHaveBeenCalledOnce()
+			expect(router.push).not.toHaveBeenCalled()
+		} finally {
+			route.query.openfile = 'false'
+			window.history.replaceState(previousState, '')
+			viewer.remove()
+		}
 	})
 
 	it('Pressing v should toggle grid view', async () => {

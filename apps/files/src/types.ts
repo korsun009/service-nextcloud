@@ -57,6 +57,7 @@ export interface UserConfig {
 	default_view: 'files' | 'personal'
 	folder_tree: boolean
 	grid_view: boolean
+	select_on_click: boolean
 	sort_favorites_first: boolean
 	sort_folders_first: boolean
 

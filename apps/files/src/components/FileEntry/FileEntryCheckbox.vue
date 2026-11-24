@@ -115,6 +115,7 @@ export default defineComponent({
 			stop: true,
 			prevent: true,
 			ctrl: true,
+			shift: false,
 		})
 
 		// ctrl+shift+space toggle range selection
@@ -127,12 +128,12 @@ export default defineComponent({
 	},
 
 	methods: {
-		onSelectionChange(selected: boolean) {
+		onSelectionChange(selected: boolean, range = this.keyboardStore.shiftKey) {
 			const newSelectedIndex = this.index
 			const lastSelectedIndex = this.nodes.findIndex((node) => node.source === this.selectionStore.anchor)
 
 			// Get the last selected and select all files in between
-			if (this.keyboardStore?.shiftKey && lastSelectedIndex >= 0 && newSelectedIndex >= 0) {
+			if (range && lastSelectedIndex >= 0 && newSelectedIndex >= 0) {
 				const isAlreadySelected = this.selectedFiles.includes(this.source.source)
 
 				const start = Math.min(newSelectedIndex, lastSelectedIndex)
@@ -167,14 +168,14 @@ export default defineComponent({
 			this.selectionStore.reset()
 		},
 
-		onToggleSelect() {
+		onToggleSelect(event: KeyboardEvent) {
 			// Don't react if the node is not active
 			if (!this.isActive) {
 				return
 			}
 
 			logger.debug('Toggling selection for file', { source: this.source })
-			this.onSelectionChange(!this.isSelected)
+			this.onSelectionChange(!this.isSelected, event.shiftKey)
 		},
 	},
 })

@@ -8,6 +8,7 @@ import type { FileSource, SelectionStore } from '../types.ts'
 
 import { defineStore } from 'pinia'
 import Vue from 'vue'
+import { takeOpenedFile } from '../utils/fileUtils.ts'
 
 export const useSelectionStore = defineStore('selection', {
 	state: () => ({
@@ -23,6 +24,7 @@ export const useSelectionStore = defineStore('selection', {
 		 * @param selection
 		 */
 		set(selection = [] as FileSource[]) {
+			takeOpenedFile()
 			Vue.set(this, 'selected', [...new Set(selection)])
 		},
 
@@ -61,7 +63,7 @@ export const useSelectionStore = defineStore('selection', {
 		 * Reset the selection
 		 */
 		reset() {
-			Vue.set(this, 'selected', [])
+			this.set()
 			this.setAnchor()
 		},
 	},
