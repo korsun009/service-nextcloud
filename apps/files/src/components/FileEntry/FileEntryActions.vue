@@ -290,15 +290,11 @@ export default defineComponent({
 	},
 
 	created() {
-		useHotKey('Escape', this.onKeyDown, {
-			stop: true,
-			prevent: true,
-		})
-
-		useHotKey('a', this.onKeyDown, {
-			stop: true,
-			prevent: true,
-		})
+		useHotKey('Escape', () => {
+			if (this.openedMenu) {
+				this.openedMenu = false
+			}
+		}, { stop: true, prevent: true })
 	},
 
 	methods: {
@@ -339,23 +335,6 @@ export default defineComponent({
 
 			// Execute the action
 			await executeAction(action, 'menu')
-		},
-
-		onKeyDown(event: KeyboardEvent) {
-			// Don't react to the event if the file row is not active
-			if (!this.isActive) {
-				return
-			}
-
-			// ESC close the action menu if opened
-			if (event.key === 'Escape' && this.openedMenu) {
-				this.openedMenu = false
-			}
-
-			// a open the action menu
-			if (event.key === 'a' && !this.openedMenu) {
-				this.openedMenu = true
-			}
 		},
 
 		onMenuClose() {

@@ -9,7 +9,7 @@
 			'files-list__row--dragover': dragover,
 			'files-list__row--loading': isLoading,
 			'files-list__row--active': isSelected,
-			'files-list__row--keyboard-target': keyboardFileId === fileid,
+			'files-list__row--single-selection': isOnlySelected,
 		}"
 		data-cy-files-list-row
 		:data-cy-files-list-row-fileid="fileid"
@@ -115,7 +115,6 @@
 <script lang="ts">
 import { FileType, formatFileSize } from '@nextcloud/files'
 import { t } from '@nextcloud/l10n'
-import { useHotKey } from '@nextcloud/vue/composables/useHotKey'
 import { storeToRefs } from 'pinia'
 import { defineComponent } from 'vue'
 import NcDateTime from '@nextcloud/vue/components/NcDateTime'
@@ -286,24 +285,8 @@ export default defineComponent({
 		},
 	},
 
-	created() {
-		useHotKey('Enter', this.triggerDefaultAction)
-	},
-
 	methods: {
 		formatFileSize,
-
-		triggerDefaultAction(event?: KeyboardEvent) {
-			// Don't react to the event if the file row is not active
-			if (this.selectedFiles.length > 0 ? this.selectedFiles.length !== 1 || !this.isSelected : !this.isActive) {
-				return
-			}
-
-			event?.preventDefault()
-			event?.stopPropagation()
-
-			this.openDefaultAction()
-		},
 
 		adaptColumnRenderToCustomElementRender(column) {
 			return ({ nodes, view }) => {

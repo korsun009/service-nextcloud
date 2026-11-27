@@ -31,6 +31,7 @@ import { useActiveStore } from '../../store/active.ts'
 import { useKeyboardStore } from '../../store/keyboard.ts'
 import { useSelectionStore } from '../../store/selection.ts'
 import { logger } from '../../utils/logger.ts'
+import { isFileNavigationTarget } from '../../utils/selectionNavigation.ts'
 
 export default defineComponent({
 	name: 'FileEntryCheckbox',
@@ -110,20 +111,11 @@ export default defineComponent({
 	},
 
 	created() {
-		// ctrl+space toggle selection
-		useHotKey(' ', this.onToggleSelect, {
+		useHotKey((event) => event.key === ' ' && this.isToggleTarget(event), this.onToggleSelect, {
+			allowInInput: true,
 			stop: true,
 			prevent: true,
 			ctrl: true,
-			shift: false,
-		})
-
-		// ctrl+shift+space toggle range selection
-		useHotKey(' ', this.onToggleSelect, {
-			stop: true,
-			prevent: true,
-			ctrl: true,
-			shift: true,
 		})
 	},
 
@@ -168,12 +160,19 @@ export default defineComponent({
 			this.selectionStore.reset()
 		},
 
-		onToggleSelect(event: KeyboardEvent) {
-			// Don't react if the node is not active
-			if (!this.isActive) {
-				return
+		isToggleTarget(event: KeyboardEvent): boolean {
+			if (this.isLoading || event.isComposing || event.defaultPrevented || !isFileNavigationTarget(event.target)) {
+				return false
 			}
 
+			const focusedRow = event.target.closest('[data-cy-files-list-row-fileid]')
+			if (focusedRow) {
+				return focusedRow === this.$el.parentElement
+			}
+			return this.selectedFiles.length === 1 ? this.isSelected : this.isActive
+		},
+
+		onToggleSelect(event: KeyboardEvent) {
 			logger.debug('Toggling selection for file', { source: this.source })
 			this.onSelectionChange(!this.isSelected, event.shiftKey)
 		},

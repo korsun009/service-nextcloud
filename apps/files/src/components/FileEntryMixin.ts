@@ -11,6 +11,7 @@ import { FileType, Folder, File as NcFile, Node, NodeStatus, Permission } from '
 import { t } from '@nextcloud/l10n'
 import { generateUrl } from '@nextcloud/router'
 import { isPublicShare } from '@nextcloud/sharing/public'
+import { useHotKey } from '@nextcloud/vue/composables/useHotKey'
 import { vOnClickOutside } from '@vueuse/components'
 import { extname } from 'path'
 import Vue, { computed, defineComponent } from 'vue'
@@ -21,6 +22,7 @@ import { filesPreviewStateKey, rememberOpenedFile } from '../utils/fileUtils.ts'
 import { hashCode } from '../utils/hashUtils.ts'
 import { logger } from '../utils/logger.ts'
 import { isDownloadable } from '../utils/permissions.ts'
+import { isFileNavigationTarget } from '../utils/selectionNavigation.ts'
 
 Vue.directive('onClickOutside', vOnClickOutside)
 
@@ -37,10 +39,6 @@ export default defineComponent({
 		isMtimeAvailable: {
 			type: Boolean,
 			default: false,
-		},
-		keyboardFileId: {
-			type: Number,
-			default: null,
 		},
 		compact: {
 			type: Boolean,
@@ -111,6 +109,9 @@ export default defineComponent({
 		},
 		isSelected() {
 			return this.selectedFiles.includes(this.source.source)
+		},
+		isOnlySelected() {
+			return this.isSelected && this.selectedFiles.length === 1
 		},
 
 		isRenaming() {
@@ -292,11 +293,32 @@ export default defineComponent({
 		},
 	},
 
+	created() {
+		useHotKey(
+			(event) => event.key === 'Enter' && this.isOpenKeyTarget(event),
+			() => this.openDefaultAction(),
+			{ allowInInput: true, shift: false, stop: true, prevent: true },
+		)
+	},
+
 	beforeDestroy() {
 		this.resetState()
 	},
 
 	methods: {
+		isOpenKeyTarget(event: KeyboardEvent): boolean {
+			if (this.isLoading || this.isFailedSource || this.isRenaming
+				|| event.isComposing || event.defaultPrevented || !isFileNavigationTarget(event.target)) {
+				return false
+			}
+			if (this.selectedFiles.length > 0) {
+				return this.isOnlySelected
+			}
+
+			const row = event.target.closest('[data-cy-files-list-row-fileid]')
+			return row ? row === this.$el : this.isActive
+		},
+
 		resetState() {
 			// Reset the preview state
 			this.$refs?.preview?.reset?.()

@@ -87,6 +87,15 @@ describe('FileEntryGrid.vue', () => {
 
 			expect(wrappers[0]!.classes()).not.toContain('files-list__row--active')
 			expect(wrappers[1]!.classes()).toContain('files-list__row--active')
+			expect(wrappers[1]!.classes()).toContain('files-list__row--single-selection')
+
+			useSelectionStore(pinia).selected = entries.map((node) => node.source)
+			await nextTick()
+
+			for (const wrapper of wrappers) {
+				expect(wrapper.classes()).toContain('files-list__row--active')
+				expect(wrapper.classes()).not.toContain('files-list__row--single-selection')
+			}
 		} finally {
 			wrappers.forEach((wrapper) => wrapper.destroy())
 		}
@@ -116,6 +125,34 @@ describe('FileEntryGrid.vue', () => {
 			wrapper.vm.onEntryClick(click)
 			expect(open).toHaveBeenCalledOnce()
 			expect(selection.selectEntry).toHaveBeenCalledWith([source], source.source, { range: true, additive: false })
+		} finally {
+			wrapper.destroy()
+		}
+	})
+
+	test('opens the selected grid entry with Enter and leaves multiple selections alone', () => {
+		const pinia = createTestingPinia({ createSpy: vi.fn })
+		const wrapper = shallowMount(FileEntryGrid, {
+			propsData: { source, nodes: [nestedFolder, source] },
+			router,
+			pinia,
+		})
+		const selection = useSelectionStore(pinia)
+		const open = vi.spyOn(wrapper.vm, 'openDefaultAction').mockImplementation(() => {})
+		const pressEnter = () => document.body.dispatchEvent(new KeyboardEvent('keydown', {
+			key: 'Enter',
+			bubbles: true,
+			cancelable: true,
+		}))
+
+		try {
+			selection.selected = [source.source]
+			expect(pressEnter()).toBe(false)
+			expect(open).toHaveBeenCalledOnce()
+
+			selection.selected = [nestedFolder.source, source.source]
+			pressEnter()
+			expect(open).toHaveBeenCalledOnce()
 		} finally {
 			wrapper.destroy()
 		}

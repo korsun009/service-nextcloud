@@ -7,7 +7,7 @@
 	<tr
 		:class="{
 			'files-list__row--active': isSelected,
-			'files-list__row--keyboard-target': keyboardFileId === fileid,
+			'files-list__row--single-selection': isOnlySelected,
 			'files-list__row--dragover': dragover,
 			'files-list__row--loading': isLoading,
 		}"

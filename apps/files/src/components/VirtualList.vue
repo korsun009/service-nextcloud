@@ -8,6 +8,7 @@
 		:class="{ 'files-list--grid': gridMode }"
 		data-cy-files-list
 		data-files-selection-background
+		tabindex="-1"
 		@scroll.passive="onScroll">
 		<!-- Header -->
 		<div ref="before" class="files-list__before">
@@ -45,6 +46,7 @@
 
 			<!-- Body -->
 			<tbody
+				ref="tbody"
 				:style="tbodyStyle"
 				class="files-list__tbody"
 				data-cy-files-list-tbody
@@ -66,6 +68,7 @@
 				<slot name="footer" />
 			</tfoot>
 		</table>
+		<slot name="overlay" />
 	</div>
 </template>
 
@@ -199,7 +202,7 @@ export default defineComponent({
 			if (!this.gridMode) {
 				return 1
 			}
-			return Math.floor(this.fileListWidth / this.itemWidth)
+			return Math.max(1, Math.floor(this.fileListWidth / this.itemWidth))
 		},
 
 		/**

@@ -9,6 +9,7 @@
 			<component :is="isNarrow ? 'Teleport' : 'div'" :to="isNarrow ? 'body' : undefined">
 				<UploadPicker
 					v-if="canUpload && !isQuotaExceeded && currentFolder"
+					ref="uploadPicker"
 					allow-folders
 					:no-label="isNarrow"
 					class="files-list__header-upload-button"
@@ -72,6 +73,17 @@
 			</NcButton>
 		</div>
 
+		<Teleport v-if="newMenuPosition && canUpload && !isQuotaExceeded" to="body">
+			<FilesNewContextMenu
+				:key="newMenuPosition.id"
+				:destination="currentFolder"
+				:content="getContent"
+				:x="newMenuPosition.x"
+				:y="newMenuPosition.y"
+				@upload="openFilePicker"
+				@close="newMenuPosition = null" />
+		</Teleport>
+
 		<!-- Drag and drop notice -->
 		<DragAndDropNotice v-if="!loading && canUpload && currentFolder" :current-folder="currentFolder" />
 
@@ -94,6 +106,7 @@
 			:current-view="currentView"
 			:nodes="dirContentsSorted"
 			:summary="summary"
+			@background-context-menu="openNewMenu"
 			@clear-selection="clearSelection">
 			<template #empty>
 				<!-- Initial loading -->
@@ -188,6 +201,7 @@ import BreadCrumbs from '../components/BreadCrumbs.vue'
 import DragAndDropNotice from '../components/DragAndDropNotice.vue'
 import FileListFilters from '../components/FileListFilter/FileListFilters.vue'
 import FilesListVirtual from '../components/FilesListVirtual.vue'
+import FilesNewContextMenu from '../components/FilesNewContextMenu.vue'
 import { useEnabledFileListActions } from '../composables/useFileListActions.ts'
 import { useFileListWidth } from '../composables/useFileListWidth.ts'
 import { useRouteParameters } from '../composables/useRouteParameters.ts'
@@ -214,6 +228,7 @@ export default defineComponent({
 		DragAndDropNotice,
 		FileListFilters,
 		FilesListVirtual,
+		FilesNewContextMenu,
 		ListViewIcon,
 		NcAppContent,
 		NcActions,
@@ -315,6 +330,7 @@ export default defineComponent({
 			error: null as string | null,
 			controller: new AbortController(),
 			promise: null as Promise<ContentsWithRoot> | null,
+			newMenuPosition: null as { x: number, y: number, id: number } | null,
 			returnFolder: null as string | null,
 			returnFile: takeOpenedFile(),
 
@@ -482,6 +498,7 @@ export default defineComponent({
 				return
 			}
 
+			this.newMenuPosition = null
 			this.clearSelection()
 			if (to.view === from.view) {
 				this.returnFolder = getFolderOnReturn(to.directory, from.directory)
@@ -535,6 +552,20 @@ export default defineComponent({
 	},
 
 	methods: {
+		openNewMenu(event: MouseEvent) {
+			if (this.isPublic || this.loading || !this.canUpload || this.isQuotaExceeded || !this.$refs.uploadPicker) {
+				return
+			}
+
+			event.preventDefault()
+			this.newMenuPosition = { x: event.clientX, y: event.clientY, id: event.timeStamp }
+		},
+
+		openFilePicker(folders: boolean) {
+			const picker = this.$refs.uploadPicker as InstanceType<typeof UploadPicker> | undefined
+			picker?.onTriggerPick(folders)
+		},
+
 		clearSelection() {
 			this.returnFolder = null
 			this.returnFile = null
@@ -561,6 +592,7 @@ export default defineComponent({
 			this.activeStore.activeNode = item
 			const fileList = this.$refs.filesListVirtual as ComponentPublicInstance<typeof FilesListVirtual> | undefined
 			fileList?.scrollToFile(item.fileid ?? null, false)
+			fileList?.focusFileList()
 		},
 
 		onUpdateSearch({ query, scope }) {
@@ -732,6 +764,8 @@ export default defineComponent({
 
 		toggleGridView() {
 			this.userConfigStore.update('grid_view', !this.userConfig.grid_view)
+			const fileList = this.$refs.filesListVirtual as ComponentPublicInstance<typeof FilesListVirtual> | undefined
+			fileList?.focusFileList()
 		},
 
 		filterDirContent() {
