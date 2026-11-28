@@ -4,7 +4,7 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import { getArrowSelectionIndex, getBoxSelectionIndexes, intersectsSelectionBox } from './selectionNavigation.ts'
+import { getArrowRange, getArrowSelectionIndex, getBoxSelectionIndexes, intersectsSelectionBox } from './selectionNavigation.ts'
 
 describe('arrow selection', () => {
 	it('starts at the first or last item without a selection', () => {
@@ -32,6 +32,30 @@ describe('arrow selection', () => {
 	it('keeps the last grid row reachable when it contains fewer items', () => {
 		expect(getArrowSelectionIndex(10, [7], 'ArrowDown', 4)).toBe(9)
 		expect(getArrowSelectionIndex(10, [9], 'ArrowDown', 4)).toBe(9)
+	})
+})
+
+describe('arrow ranges', () => {
+	it('expands, shrinks, and crosses a fixed anchor', () => {
+		const first = getArrowRange(10, [4], 4, -1, -1, 'ArrowUp', 1)
+		expect(first).toEqual({ anchor: 4, cursor: 3 })
+		const second = getArrowRange(10, [3, 4], first.anchor, first.cursor, -1, 'ArrowUp', 1)
+		expect(second).toEqual({ anchor: 4, cursor: 2 })
+		expect(getArrowRange(10, [2, 3, 4], 4, 2, -1, 'ArrowDown', 1)).toEqual({ anchor: 4, cursor: 3 })
+		expect(getArrowRange(10, [3, 4], 4, 3, -1, 'ArrowDown', 1)).toEqual({ anchor: 4, cursor: 4 })
+		expect(getArrowRange(10, [4], 4, 4, -1, 'ArrowDown', 1)).toEqual({ anchor: 4, cursor: 5 })
+	})
+
+	it('continues a mouse range or starts at the anchor of a disjoint selection', () => {
+		expect(getArrowRange(12, [2, 3, 4], 2, -1, -1, 'ArrowDown', 1)).toEqual({ anchor: 2, cursor: 5 })
+		expect(getArrowRange(12, [2, 3, 4], 4, -1, -1, 'ArrowUp', 1)).toEqual({ anchor: 4, cursor: 1 })
+		expect(getArrowRange(12, [2, 6, 8], 6, -1, -1, 'ArrowUp', 1)).toEqual({ anchor: 6, cursor: 5 })
+	})
+
+	it('handles grid rows and starts from the focused item or the edge', () => {
+		expect(getArrowRange(12, [2], 2, -1, -1, 'ArrowDown', 4)).toEqual({ anchor: 2, cursor: 6 })
+		expect(getArrowRange(12, [], -1, -1, 5, 'ArrowRight', 4)).toEqual({ anchor: 5, cursor: 6 })
+		expect(getArrowRange(12, [], -1, -1, -1, 'ArrowUp', 4)).toEqual({ anchor: 11, cursor: 11 })
 	})
 })
 

@@ -121,6 +121,10 @@ export default defineComponent({
 
 	methods: {
 		onSelectionChange(selected: boolean, range = this.keyboardStore.shiftKey) {
+			const list = this.$el.closest<HTMLElement>('[data-cy-files-list]')
+			if (list && !list.contains(document.activeElement)) {
+				list.focus({ preventScroll: true })
+			}
 			const newSelectedIndex = this.index
 			const lastSelectedIndex = this.nodes.findIndex((node) => node.source === this.selectionStore.anchor)
 
@@ -161,7 +165,8 @@ export default defineComponent({
 		},
 
 		isToggleTarget(event: KeyboardEvent): boolean {
-			if (this.isLoading || event.isComposing || event.defaultPrevented || !isFileNavigationTarget(event.target)) {
+			if (this.activeStore.isFolderNavigating || this.isLoading
+				|| event.isComposing || event.defaultPrevented || !isFileNavigationTarget(event.target)) {
 				return false
 			}
 

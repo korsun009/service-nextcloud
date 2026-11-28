@@ -145,6 +145,7 @@ export default defineComponent({
 			actionsMenuStore,
 			activeFolder,
 			activeNode,
+			activeStore,
 			activeView,
 			currentRouteFileId,
 			draggingStore,

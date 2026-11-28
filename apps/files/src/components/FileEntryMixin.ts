@@ -307,7 +307,7 @@ export default defineComponent({
 
 	methods: {
 		isOpenKeyTarget(event: KeyboardEvent): boolean {
-			if (this.isLoading || this.isFailedSource || this.isRenaming
+			if (this.activeStore.isFolderNavigating || this.isLoading || this.isFailedSource || this.isRenaming
 				|| event.isComposing || event.defaultPrevented || !isFileNavigationTarget(event.target)) {
 				return false
 			}

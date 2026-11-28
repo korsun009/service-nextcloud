@@ -129,6 +129,7 @@ describe('HotKeysService testing', () => {
 
 		// Setting the view first as it reset the active node
 		activeStore.activeView = view
+		activeStore.isFolderNavigating = false
 		activeStore.activeNode = folder
 		activeStore.activeFolder = root
 
@@ -143,6 +144,16 @@ describe('HotKeysService testing', () => {
 		document.body.appendChild(initialState)
 
 		mount(TestComponent)
+	})
+
+	it('does not delete a checked item while its folder is still visible during navigation', () => {
+		useSelectionStore(getPinia()).set([file.source])
+		activeStore.isFolderNavigating = true
+
+		window.document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }))
+
+		expect(deleteAction.exec).not.toHaveBeenCalled()
+		expect(deleteAction.enabled).not.toHaveBeenCalled()
 	})
 
 	it('uses the visibly selected ZIP instead of the active folder', () => {

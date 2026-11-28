@@ -102,7 +102,7 @@ import { useSelectionStore } from '../store/selection.ts'
 import { useUserConfigStore } from '../store/userconfig.ts'
 import { hashCode } from '../utils/hashUtils.ts'
 import { logger } from '../utils/logger.ts'
-import { getArrowSelectionIndex, getBoxSelectionIndexes, horizontalArrows, isFileNavigationTarget, verticalArrows } from '../utils/selectionNavigation.ts'
+import { getArrowRange, getArrowSelectionIndex, getBoxSelectionIndexes, horizontalArrows, isFileNavigationTarget, verticalArrows } from '../utils/selectionNavigation.ts'
 
 interface SelectionDrag {
 	pointer: number
@@ -214,6 +214,7 @@ export default defineComponent({
 			selectionBoxStyle: null as Record<string, string> | null,
 			selectionBoxFrame: 0,
 			suppressSelectionClick: false,
+			arrowRange: null as { end: FileSource, selection: FileSource[] } | null,
 		}
 	},
 
@@ -251,7 +252,9 @@ export default defineComponent({
 		},
 
 		openRequest() {
-			return [this.fileId, this.openFile, this.openDetails]
+			return this.activeStore.isFolderNavigating || this.isEmpty || this.fileId === null
+				? null
+				: `${this.fileId}:${this.openFile}:${this.openDetails}`
 		},
 	},
 
@@ -264,14 +267,10 @@ export default defineComponent({
 			this.stopSelectionBox()
 		},
 
-		// If nodes gets populated and we have a fileId,
-		// an openFile or openDetails, we fire the appropriate actions.
-		isEmpty() {
-			this.handleOpenQueries()
-		},
-
-		openRequest() {
-			this.handleOpenQueries()
+		openRequest(request) {
+			if (request) {
+				this.handleOpenQueries()
+			}
 		},
 	},
 
@@ -280,16 +279,6 @@ export default defineComponent({
 			stop: true,
 			prevent: true,
 		})
-
-		useHotKey(
-			(event) => !event.isComposing && !event.defaultPrevented
-				&& (isFileNavigationTarget(event.target) || (event.target instanceof HTMLButtonElement
-					&& event.target.getAttribute('aria-expanded') !== 'true'
-					&& !!event.target.closest('[data-cy-files-list-row-fileid]')))
-				&& (verticalArrows.includes(event.key) || (this.userConfig.grid_view && horizontalArrows.includes(event.key))),
-			this.onKeyDown,
-			{ allowInInput: true, shift: false, stop: true, prevent: true },
-		)
 
 		useHotKey((event) => event.key === 'Enter' && this.selectionStore.selected.length > 1
 			&& isFileNavigationTarget(event.target) && this.$el.contains(event.target), () => {}, {
@@ -301,12 +290,16 @@ export default defineComponent({
 	},
 
 	mounted() {
+		if (!window.OCP?.Accessibility?.disableKeyboardShortcuts?.()) {
+			window.addEventListener('keydown', this.onArrowKey, true)
+		}
 		// Add events on parent to cover both the table and DragAndDrop notice
 		const mainContent = window.document.querySelector('main.app-content') as HTMLElement
 		mainContent.addEventListener('dragover', this.onDragOver)
 	},
 
 	beforeDestroy() {
+		window.removeEventListener('keydown', this.onArrowKey, true)
 		this.stopSelectionBox()
 		const mainContent = window.document.querySelector('main.app-content') as HTMLElement
 		mainContent.removeEventListener('dragover', this.onDragOver)
@@ -334,6 +327,9 @@ export default defineComponent({
 		},
 
 		clearSelection() {
+			if (this.activeStore.isFolderNavigating) {
+				return
+			}
 			this.stopSelectionBox()
 			this.$emit('clear-selection')
 			this.activeStore.activeNode = this.currentFolder
@@ -636,7 +632,26 @@ export default defineComponent({
 			}
 		},
 
-		onKeyDown(event: KeyboardEvent) {
+		onArrowKey(event: KeyboardEvent) {
+			if (event.isComposing || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey
+				|| !(verticalArrows.includes(event.key) || (this.userConfig.grid_view && horizontalArrows.includes(event.key)))) {
+				return
+			}
+			const target = event.target
+			const rowButton = target instanceof HTMLButtonElement && target.getAttribute('aria-expanded') !== 'true'
+				&& target.closest('[data-cy-files-list-row-fileid]')
+			if ((!isFileNavigationTarget(target) && !rowButton)
+				|| !(target instanceof HTMLElement)
+				|| (target !== document.body && !this.$el.contains(target))
+				|| Array.from(document.getElementsByClassName('modal-mask')).some((modal) => modal.checkVisibility())) {
+				return
+			}
+			event.preventDefault()
+			event.stopPropagation()
+			if (this.activeStore.isFolderNavigating) {
+				return
+			}
+
 			const nodes = this.nodes.filter((node) => node.status !== NodeStatus.LOADING && node.status !== NodeStatus.FAILED)
 			if (nodes.length === 0) {
 				return
@@ -649,16 +664,35 @@ export default defineComponent({
 			const key = getComputedStyle(root).direction === 'rtl' && horizontalArrows.includes(event.key)
 				? event.key === 'ArrowLeft' ? 'ArrowRight' : 'ArrowLeft'
 				: event.key
-			const node = nodes[getArrowSelectionIndex(nodes.length, indexes, key, table.columnCount)]!
-
-			this.selectionStore.selectEntry(this.nodes, node.source, {})
+			let index: number
+			if (event.shiftKey) {
+				const anchor = nodes.findIndex((node) => node.source === this.selectionStore.anchor)
+				const cursor = this.arrowRange?.selection === this.selectionStore.selected
+					? nodes.findIndex((node) => node.source === this.arrowRange?.end)
+					: -1
+				const row = target.closest('[data-cy-files-list-row-fileid]')
+				const focused = row ? nodes.findIndex((node) => String(node.fileid) === row.getAttribute('data-cy-files-list-row-fileid')) : -1
+				const range = getArrowRange(nodes.length, indexes, anchor, cursor, focused, key, table.columnCount)
+				index = range.cursor
+				if (anchor !== range.anchor) {
+					this.selectionStore.setAnchor(nodes[range.anchor]!.source)
+				}
+				const end = nodes[index]!.source
+				this.selectionStore.selectEntry(nodes, end, { range: true })
+				this.arrowRange = { end, selection: this.selectionStore.selected }
+			} else {
+				this.arrowRange = null
+				index = getArrowSelectionIndex(nodes.length, indexes, key, table.columnCount)
+				this.selectionStore.selectEntry(nodes, nodes[index]!.source, {})
+			}
+			const node = nodes[index]!
 			this.activeStore.activeNode = node
 			this.focusFileList()
 			table.scrollTo(this.nodes.indexOf(node))
 		},
 
 		onActionsKey(event: KeyboardEvent) {
-			if (event.isComposing || event.defaultPrevented || !isFileNavigationTarget(event.target)) {
+			if (this.activeStore.isFolderNavigating || event.isComposing || event.defaultPrevented || !isFileNavigationTarget(event.target)) {
 				return
 			}
 

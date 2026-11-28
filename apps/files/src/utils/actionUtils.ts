@@ -35,6 +35,9 @@ export type TriggeredBatchActionContext = ActionContext & { trigger?: ActionTrig
  */
 export async function executeAction(action: IFileAction, trigger?: ActionTrigger) {
 	const activeStore = useActiveStore()
+	if (trigger === 'hotkey' && activeStore.isFolderNavigating) {
+		return
+	}
 	const currentFolder = activeStore.activeFolder
 	const currentNode = activeStore.activeNode
 	const currentView = activeStore.activeView

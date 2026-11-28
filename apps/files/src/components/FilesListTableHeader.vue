@@ -258,6 +258,9 @@ export default defineComponent({
 		},
 
 		onToggleAll(selected = true) {
+			if (this.activeStore.isFolderNavigating) {
+				return
+			}
 			if (selected) {
 				const selection = this.nodes.map((node) => node.source).filter(Boolean) as FileSource[]
 				logger.debug('Added all nodes to selection', { selection })
@@ -270,7 +273,7 @@ export default defineComponent({
 		},
 
 		resetSelection() {
-			if (this.isNoneSelected) {
+			if (this.isNoneSelected || this.activeStore.isFolderNavigating) {
 				return
 			}
 			this.selectionStore.reset()

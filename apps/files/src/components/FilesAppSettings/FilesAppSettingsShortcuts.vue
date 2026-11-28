@@ -69,6 +69,10 @@ function hotkeyToString(hotkey: IHotkeyConfig): string {
 			<NcHotkey :label="t('files', 'Deselect all')" hotkey="Escape" />
 			<NcHotkey :label="t('files', 'Select or deselect')" hotkey="Control Space" />
 			<NcHotkey :label="t('files', 'Select a range')" hotkey="Control Shift Space" />
+			<NcHotkey :label="t('files', 'Extend or shrink the selection range up')" hotkey="Shift ArrowUp" />
+			<NcHotkey :label="t('files', 'Extend or shrink the selection range down')" hotkey="Shift ArrowDown" />
+			<NcHotkey v-if="store.userConfig.grid_view" :label="t('files', 'Extend or shrink the selection range to the left')" hotkey="Shift ArrowLeft" />
+			<NcHotkey v-if="store.userConfig.grid_view" :label="t('files', 'Extend or shrink the selection range to the right')" hotkey="Shift ArrowRight" />
 			<NcHotkey :label="t('files', 'Open the selected item')" hotkey="Enter" />
 		</NcHotkeyList>
 

@@ -26,6 +26,39 @@ export function getArrowSelectionIndex(length: number, selected: readonly number
 		: edge
 }
 
+/**
+ * Advance the moving end of a contiguous selection while keeping its anchor.
+ *
+ * @param length Number of selectable entries
+ * @param selected Selected indexes in display order
+ * @param anchor Fixed end of the range, or -1
+ * @param cursor Moving end of an existing keyboard range, or -1
+ * @param focused Focused row when selection is empty, or -1
+ * @param key Direction of movement
+ * @param columns Number of displayed columns
+ */
+export function getArrowRange(length: number, selected: readonly number[], anchor: number, cursor: number, focused: number, key: string, columns: number) {
+	if (selected.length === 0 && focused < 0) {
+		const start = getArrowSelectionIndex(length, [], key, columns)
+		return { anchor: start, cursor: start }
+	}
+
+	const first = selected[0]
+	const last = selected.at(-1)
+	const start = selected.includes(anchor) ? anchor : first ?? focused
+	const isContiguous = first !== undefined && last !== undefined && last - first + 1 === selected.length
+	let oppositeEnd = start
+	if (isContiguous) {
+		if (start === first) {
+			oppositeEnd = last
+		} else if (start === last) {
+			oppositeEnd = first
+		}
+	}
+	const end = cursor >= 0 ? cursor : oppositeEnd
+	return { anchor: start, cursor: getArrowSelectionIndex(length, [end], key, columns) }
+}
+
 export function isFileNavigationTarget(target: EventTarget | null): target is HTMLElement {
 	return target instanceof HTMLElement && (target === document.body
 		|| target.matches('[data-cy-files-list], .files-list__row-name-link')
