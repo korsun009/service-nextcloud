@@ -9,6 +9,7 @@ declare(strict_types=1);
 namespace OCA\Files\Settings;
 
 use OCA\Files\AppInfo\Application;
+use OCA\Files\Service\ClickSettings;
 use OCA\Files\Service\SettingsService;
 use OCP\AppFramework\Http\TemplateResponse;
 use OCP\AppFramework\Services\IInitialState;
@@ -22,6 +23,7 @@ class AdminSettings implements ISettings {
 	public function __construct(
 		private IL10N $l,
 		private SettingsService $service,
+		private ClickSettings $clickSettings,
 		private IURLGenerator $urlGenerator,
 		private IInitialState $initialState,
 	) {
@@ -45,6 +47,8 @@ class AdminSettings implements ISettings {
 			'status' => $this->service->getSanitizationStatus(),
 			'windowsSupport' => $windowSupport,
 		]);
+
+		$this->initialState->provideInitialState('defaultSelectOnClick', $this->clickSettings->getDefault());
 
 		Util::addScript(Application::APP_ID, 'settings-admin');
 		return new TemplateResponse(Application::APP_ID, 'settings-admin', renderAs: TemplateResponse::RENDER_AS_BLANK);

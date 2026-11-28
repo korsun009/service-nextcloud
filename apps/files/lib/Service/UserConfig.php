@@ -39,7 +39,7 @@ class UserConfig {
 			'allowed' => [true, false],
 		],
 		[
-			'key' => 'select_on_click',
+			'key' => ClickSettings::PERSONAL_KEY,
 			'default' => false,
 			'allowed' => [true, false],
 		],
@@ -91,6 +91,7 @@ class UserConfig {
 	public function __construct(
 		protected IConfig $config,
 		IUserSession $userSession,
+		private ClickSettings $clickSettings,
 	) {
 		$this->user = $userSession->getUser();
 	}
@@ -118,21 +119,6 @@ class UserConfig {
 			}
 		}
 		return [];
-	}
-
-	/**
-	 * Get the default config value for a given key
-	 *
-	 * @param string $key a valid config key
-	 * @return string|bool
-	 */
-	private function getDefaultConfigValue(string $key) {
-		foreach (self::ALLOWED_CONFIGS as $config) {
-			if ($config['key'] === $key) {
-				return $config['default'];
-			}
-		}
-		return '';
 	}
 
 	/**
@@ -176,15 +162,15 @@ class UserConfig {
 		}
 
 		$userId = $this->user->getUID();
-		$userConfigs = array_map(function (string $key) use ($userId) {
-			$value = $this->config->getUserValue($userId, Application::APP_ID, $key, $this->getDefaultConfigValue($key));
-			// If the default is expected to be a boolean, we need to cast the value
-			if (is_bool($this->getDefaultConfigValue($key)) && is_string($value)) {
-				return $value === '1';
+		$clickDefault = $this->clickSettings->getDefault();
+		$userConfigs = [ClickSettings::DEFAULT_KEY => $clickDefault];
+		foreach (self::ALLOWED_CONFIGS as ['key' => $key, 'default' => $default]) {
+			if ($key === ClickSettings::PERSONAL_KEY) {
+				$default = $clickDefault;
 			}
-			return $value;
-		}, $this->getAllowedConfigKeys());
-
-		return array_combine($this->getAllowedConfigKeys(), $userConfigs);
+			$value = $this->config->getUserValue($userId, Application::APP_ID, $key, $default);
+			$userConfigs[$key] = is_bool($default) && is_string($value) ? $value === '1' : $value;
+		}
+		return $userConfigs;
 	}
 }

@@ -19,6 +19,7 @@ const initialUserConfig = loadState<UserConfig>('files', 'config', {
 	folder_tree: true,
 	grid_view: false,
 	select_on_click: false,
+	select_on_click_default: false,
 	show_files_extensions: true,
 	show_hidden: false,
 	show_mime_column: true,
@@ -43,6 +44,19 @@ export const useUserConfigStore = defineStore('userconfig', () => {
 	}
 
 	/**
+	 * Load the current server default and the effective mode for this user.
+	 */
+	async function refreshClickBehavior(): Promise<void> {
+		if (getCurrentUser() === null) {
+			return
+		}
+
+		const { data } = await axios.get<{ data: Pick<UserConfig, 'select_on_click' | 'select_on_click_default'> }>(generateUrl('/apps/files/api/v1/configs'))
+		userConfig.value.select_on_click = data.data.select_on_click
+		userConfig.value.select_on_click_default = data.data.select_on_click_default
+	}
+
+	/**
 	 * Update the user config local store AND on server side
 	 *
 	 * @param key The config key
@@ -64,5 +78,6 @@ export const useUserConfigStore = defineStore('userconfig', () => {
 	return {
 		userConfig,
 		update,
+		refreshClickBehavior,
 	}
 })
