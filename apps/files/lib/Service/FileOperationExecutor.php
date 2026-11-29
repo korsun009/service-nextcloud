@@ -41,6 +41,7 @@ use OCP\IRequestId;
 use OCP\IUser;
 use OCP\IUserManager;
 use OCP\IUserSession;
+use OCP\Lock\LockedException;
 use OCP\Lockdown\ILockdownManager;
 use OCP\Server;
 use Psr\Log\LoggerInterface;
@@ -85,8 +86,9 @@ class FileOperationExecutor {
 		}
 
 		$entry = $this->normalizeEntry($uid, $operation, $entry);
-		if ($this->requiresClientSession($entry)) {
-			throw new FileOperationRequiresClientSession();
+		$externalMounts = $this->externalMountFingerprint($entry);
+		if ($externalMounts !== null) {
+			$entry['externalMounts'] = $externalMounts;
 		}
 		$entry['fileId'] ??= $this->findSourceId($owner, $entry['source']);
 		if (($entry['overwrite'] ?? false) && !isset($entry['destinationEtag'])) {
@@ -113,6 +115,7 @@ class FileOperationExecutor {
 	 * @return array{status: 'succeeded'|'failed'|'conflict'|'uncertain', error?: string}
 	 */
 	public function execute(string $uid, string $operation, array $entry): array {
+		$externalMounts = $entry['externalMounts'] ?? null;
 		try {
 			$entry = $this->normalizeEntry($uid, $operation, $entry);
 		} catch (InvalidArgumentException) {
@@ -147,10 +150,16 @@ class FileOperationExecutor {
 			$this->setupManager->tearDown();
 			$this->session->setVolatileActiveUser($owner);
 			$this->setupManager->setupForUser($owner);
-			if ($this->requiresClientSession($entry)) {
-				return ['status' => 'failed', 'error' => 'requires_client_session'];
+			if ($this->externalMountFingerprint($entry) !== $externalMounts) {
+				return ['status' => 'conflict', 'error' => 'external_storage_changed'];
 			}
 			return $this->executeDav($owner, $operation, $entry, $mutationMayHaveStarted);
+		} catch (FileOperationRequiresClientSession) {
+			return ['status' => 'failed', 'error' => 'requires_client_session'];
+		} catch (LockedException $error) {
+			return $mutationMayHaveStarted
+				? $this->unexpectedResult($error, true)
+				: $this->failureForStatus(423);
 		} catch (DavException $error) {
 			if ($mutationMayHaveStarted || $error->getHTTPCode() >= 500) {
 				return $this->unexpectedResult($error, $mutationMayHaveStarted);
@@ -170,28 +179,42 @@ class FileOperationExecutor {
 		}
 	}
 
-	private function requiresClientSession(array $entry): bool {
+	private function externalMountFingerprint(array $entry): ?string {
 		if ($this->encryption->isEnabled() && ($this->encryption->getDefaultEncryptionModuleId() !== 'OC_DEFAULT_MODULE'
 			|| !$this->appConfig->getValueBool('encryption', 'useMasterKey', true))) {
-			return true;
+			throw new FileOperationRequiresClientSession();
 		}
 
-		foreach ([$entry['source'], $entry['destination'] ?? null] as $url) {
+		$externalMounts = [];
+		foreach ([$entry['source'], $entry['destination'] ?? null] as $role => $url) {
 			if ($url === null || !str_starts_with($url, 'files/')) {
 				continue;
 			}
 			[, $uid, $relativePath] = explode('/', rawurldecode($url), 3);
-			$path = '/' . $uid . '/files/' . $relativePath;
-			if ($this->isSessionMount($this->rootFolder->getMount($path))) {
-				return true;
-			}
-			foreach ($this->rootFolder->getMountsIn($path) as $mount) {
+			$path = Filesystem::normalizePath('/' . $uid . '/files/' . $relativePath);
+			$mounts = [$this->rootFolder->getMount($path), ...$this->rootFolder->getMountsIn($path)];
+			foreach ($mounts as $mount) {
 				if ($this->isSessionMount($mount)) {
-					return true;
+					throw new FileOperationRequiresClientSession();
+				}
+				if ($mount instanceof ExternalMountPoint || $mount->getMountType() === 'external') {
+					$config = $mount instanceof ExternalMountPoint ? $mount->getStorageConfig() : null;
+					$externalMounts[$role . ':' . $mount->getMountPoint()] = [
+						$mount->getMountProvider(),
+						$mount->getMountId(),
+						$mount->getNumericStorageId(),
+						$config?->getBackend()->getIdentifier(),
+						$config?->getAuthMechanism()->getIdentifier(),
+						// The storage id can omit the port and scheme, e.g. for S3.
+						$config?->getBackendOption('port'),
+						$config?->getBackendOption('secure'),
+						$config?->getBackendOption('use_ssl'),
+					];
 				}
 			}
 		}
-		return false;
+		ksort($externalMounts, SORT_STRING);
+		return $externalMounts === [] ? null : hash('sha256', json_encode($externalMounts, JSON_THROW_ON_ERROR));
 	}
 
 	private function isSessionMount(IMountPoint $mount): bool {

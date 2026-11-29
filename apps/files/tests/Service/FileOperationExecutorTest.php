@@ -11,6 +11,10 @@ namespace OCA\Files\Tests\Service;
 
 use OCA\Files\Service\FileOperationExecutor;
 use OCA\Files\Service\FileOperationRequiresClientSession;
+use OCA\Files_External\Config\ExternalMountPoint;
+use OCA\Files_External\Lib\Auth\AuthMechanism;
+use OCA\Files_External\Lib\Backend\Backend;
+use OCA\Files_External\Lib\StorageConfig;
 use OCA\Files_Trashbin\Sabre\ITrash;
 use OCA\Files_Trashbin\Trash\LegacyTrashBackend;
 use OCA\Files_Trashbin\Trash\TrashItem;
@@ -27,6 +31,7 @@ use OCP\IRequestId;
 use OCP\IUser;
 use OCP\IUserManager;
 use OCP\IUserSession;
+use OCP\Lock\LockedException;
 use OCP\Lockdown\ILockdownManager;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -54,6 +59,8 @@ class FileOperationExecutorTest extends TestCase {
 	private function makeExecutor(IUserManager $manager, IUserSession $session, bool $filesystemAllowed = true): FileOperationExecutor {
 		$lockdown = $this->createStub(ILockdownManager::class);
 		$lockdown->method('canAccessFilesystem')->willReturn($filesystemAllowed);
+		$config = $this->createStub(IUserConfig::class);
+		$config->method('getValueBool')->willReturn(true);
 		return new FileOperationExecutor(
 			$manager,
 			$session,
@@ -63,7 +70,7 @@ class FileOperationExecutorTest extends TestCase {
 			$this->appConfig,
 			$this->encryption,
 			$lockdown,
-			$this->createStub(IUserConfig::class),
+			$config,
 			$this->createStub(IRequestId::class),
 			$this->createStub(IConfig::class),
 			$this->createStub(LoggerInterface::class),
@@ -102,6 +109,62 @@ class FileOperationExecutorTest extends TestCase {
 		return [
 			'source' => ['/alice/files/source'],
 			'destination' => ['/alice/files/destination'],
+		];
+	}
+
+	#[DataProvider('externalChangeProvider')]
+	public function testCapturesAnExternalDestinationAndRejectsReconfiguration(string $change): void {
+		$home = $this->createStub(IMountPoint::class);
+		$home->method('getMountType')->willReturn('home');
+		$remote = $this->createStub(ExternalMountPoint::class);
+		$remote->method('getMountType')->willReturn('external');
+		$remote->method('getMountId')->willReturn(7);
+		$remote->method('getMountPoint')->willReturn('/alice/files/remote/');
+		$backend = $this->createStub(Backend::class);
+		$backend->method('getIdentifier')->willReturn('amazons3');
+		$auth = $this->createStub(AuthMechanism::class);
+		$auth->method('getIdentifier')->willReturn('amazons3::accesskey');
+		$config = new StorageConfig(7);
+		$config->setBackend($backend);
+		$config->setAuthMechanism($auth);
+		$config->setBackendOption('port', 18181);
+		$remote->method('getStorageConfig')->willReturn($config);
+		$storageId = 101;
+		$remote->method('getNumericStorageId')->willReturnCallback(function () use (&$storageId) {
+			return $storageId;
+		});
+		$this->root->method('getMount')->willReturnCallback(fn (string $path) => str_starts_with($path, '/alice/files/remote/') ? $remote : $home);
+		$alice = $this->createStub(IUser::class);
+		$alice->method('getUID')->willReturn('alice');
+		$alice->method('isEnabled')->willReturn(true);
+		$session = $this->createStub(IUserSession::class);
+		$session->method('getUser')->willReturn($alice);
+		$users = $this->createMock(IUserManager::class);
+		$users->expects(self::once())->method('get')->with('alice')->willReturn($alice);
+		$executor = $this->makeExecutor($users, $session);
+		$entry = $executor->validate('alice', 'copy', [
+			'source' => 'files/alice/item',
+			'destination' => 'files/alice/remote/item',
+			'fileId' => 42,
+			'externalMounts' => 'untrusted',
+		]);
+
+		self::assertMatchesRegularExpression('/^[a-f0-9]{64}$/', $entry['externalMounts'] ?? '');
+		if ($change === 'storage') {
+			$storageId = 102;
+		} else {
+			$config->setBackendOption('port', 18182);
+		}
+		self::assertSame([
+			'status' => 'conflict',
+			'error' => 'external_storage_changed',
+		], $executor->execute('alice', 'copy', $entry));
+	}
+
+	public static function externalChangeProvider(): array {
+		return [
+			'storage identity' => ['storage'],
+			'endpoint outside the storage identity' => ['port'],
 		];
 	}
 
@@ -225,6 +288,21 @@ class FileOperationExecutorTest extends TestCase {
 			'ETag without explicit overwrite' => ['copy', ['source' => 'files/alice/item', 'destination' => 'files/alice/other', 'destinationEtag' => '"etag"']],
 			'ETag with conditional syntax' => ['copy', ['source' => 'files/alice/item', 'destination' => 'files/alice/other', 'overwrite' => true, 'destinationEtag' => '"etag]"']],
 		];
+	}
+
+	public function testReportsAnUnmodifiedLockedResource(): void {
+		$owner = $this->createStub(IUser::class);
+		$owner->method('getUID')->willReturn('alice');
+		$owner->method('isEnabled')->willReturn(true);
+		$users = $this->createStub(IUserManager::class);
+		$users->method('get')->willReturn($owner);
+		$executor = $this->makeExecutor($users, $this->createStub(IUserSession::class));
+		$this->root->method('getMount')->willThrowException(new LockedException('/alice/files/locked.txt'));
+
+		self::assertSame([
+			'status' => 'failed',
+			'error' => 'operation_locked',
+		], $executor->execute('alice', 'delete', ['source' => 'files/alice/locked.txt', 'fileId' => 42]));
 	}
 
 	public function testRefusesToRunForADisabledAccount(): void {

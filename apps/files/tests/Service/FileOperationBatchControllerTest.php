@@ -59,12 +59,12 @@ class FileOperationBatchControllerTest extends TestCase {
 		self::assertSame('client_mode', $response->getData()['code']);
 	}
 
-	public function testSessionOnlyStorageRefusesWholeBatchBeforeEnqueue(): void {
+	public function testReportsAllSessionOnlyOrdinalsBeforeEnqueue(): void {
 		$queue = $this->createMock(FileOperationQueue::class);
 		$queue->method('findRequest')->willReturn(null);
 		$queue->expects($this->never())->method('enqueue');
 		$executor = $this->createMock(FileOperationExecutor::class);
-		$executor->expects($this->exactly(2))->method('validate')->willReturnCallback(
+		$executor->expects($this->exactly(3))->method('validate')->willReturnCallback(
 			static fn (string $owner, string $operation, array $entry) => $entry['source'] === self::SOURCE
 				? $entry
 				: throw new FileOperationRequiresClientSession(),
@@ -75,10 +75,11 @@ class FileOperationBatchControllerTest extends TestCase {
 		$response = $this->controller($queue, $executor, $jobs, true)->submit('request-1', 'delete', [
 			['source' => self::SOURCE],
 			['source' => 'files/owner/session-mount/b.txt'],
+			['source' => 'files/owner/session-mount/c.txt'],
 		]);
 
 		self::assertSame(409, $response->getStatus());
-		self::assertSame(['code' => 'requires_client_session', 'ordinal' => 1], $response->getData());
+		self::assertSame(['code' => 'requires_client_session', 'ordinal' => 1, 'ordinals' => [1, 2]], $response->getData());
 	}
 
 	public function testReplayStillReturnsAcceptedOperationWhenModeChanges(): void {

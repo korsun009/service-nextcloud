@@ -80,6 +80,7 @@ class FileOperationBatchController extends OCSController {
 		}
 
 		$validated = [];
+		$sessionOrdinals = [];
 		foreach ($entries as $ordinal => $entry) {
 			if (!is_array($entry)) {
 				return new DataResponse(['code' => 'invalid_operation_entry', 'ordinal' => $ordinal], Http::STATUS_BAD_REQUEST);
@@ -87,10 +88,18 @@ class FileOperationBatchController extends OCSController {
 			try {
 				$validated[] = $this->executor->validate($owner, $operation, $entry);
 			} catch (FileOperationRequiresClientSession) {
-				return new DataResponse(['code' => 'requires_client_session', 'ordinal' => $ordinal], Http::STATUS_CONFLICT);
+				$sessionOrdinals[] = $ordinal;
 			} catch (InvalidArgumentException $error) {
 				return new DataResponse(['code' => 'invalid_operation_entry', 'ordinal' => $ordinal], Http::STATUS_BAD_REQUEST);
 			}
+		}
+
+		if ($sessionOrdinals !== []) {
+			return new DataResponse([
+				'code' => 'requires_client_session',
+				'ordinal' => $sessionOrdinals[0],
+				'ordinals' => $sessionOrdinals,
+			], Http::STATUS_CONFLICT);
 		}
 
 		try {

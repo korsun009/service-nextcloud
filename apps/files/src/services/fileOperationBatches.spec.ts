@@ -107,6 +107,40 @@ test.each(['client_mode', 'requires_client_session'])('uses browser DAV when the
 	expect(refresh).toHaveBeenCalledExactlyOnceWith(entry, 1)
 })
 
+test('keeps compatible entries on the server when a selection includes session-only storage', async () => {
+	vi.mocked(axios.get).mockResolvedValue(ocs({ mode: 'server' }))
+	vi.mocked(axios.post)
+		.mockRejectedValueOnce({ response: { status: 409, ...ocs({ code: 'requires_client_session', ordinal: 1, ordinals: [1, 3] }) } })
+		.mockResolvedValueOnce(ocs({
+			id: serverBatchId,
+			entries: [{ ordinal: 0, status: 'succeeded' }, { ordinal: 1, status: 'conflict' }],
+		}))
+	const file = { source: root + 'server.txt' }
+	const skip = { source: root + 'skip.txt', status: 'skipped' as const }
+	const session = { source: root + 'session/file.txt' }
+	const conflict = { source: root + 'conflict.txt' }
+	const anotherSession = { source: root + 'session/another.txt' }
+	const direct = vi.fn().mockResolvedValue(undefined)
+	const refresh = vi.fn()
+	const results = await runFileOperationBatch('delete', [file, skip, session, conflict, anotherSession], direct, refresh)
+
+	expect(results.map(({ status, mode }) => [status, mode])).toEqual([
+		['succeeded', 'server'],
+		['skipped', null],
+		['succeeded', 'client'],
+		['conflict', 'server'],
+		['succeeded', 'client'],
+	])
+	expect(direct.mock.calls).toEqual([[session, 2], [anotherSession, 4]])
+	expect(axios.post).toHaveBeenCalledTimes(2)
+	expect(vi.mocked(axios.post).mock.calls[1]?.[1]).toMatchObject({
+		entries: [{ source: 'files/test/server.txt' }, { source: 'files/test/conflict.txt' }],
+	})
+	expect(vi.mocked(axios.post).mock.calls[1]?.[1]).not.toMatchObject({
+		requestId: (vi.mocked(axios.post).mock.calls[0]?.[1] as { requestId: string }).requestId,
+	})
+})
+
 test('a public WebDAV URL keeps its original transport', async () => {
 	const direct = vi.fn().mockResolvedValue(undefined)
 	const entry = { source: 'https://cloud.example/cloud/public.php/dav/files/token/file.txt' }

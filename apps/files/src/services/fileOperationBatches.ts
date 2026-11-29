@@ -104,10 +104,16 @@ function operationFailure(error: unknown): Pick<FileOperationResult, 'status' | 
 /**
  * @param error Failure before enqueue was confirmed
  */
-function rejectedForBrowserExecution(error: unknown) {
-	const response = (error as { response?: { status: number, data?: { code?: string, ocs?: { data?: { code?: string } } } } } | null)?.response
-	const code = response?.data?.ocs?.data?.code ?? response?.data?.code
-	return response?.status === 409 && (code === 'client_mode' || code === 'requires_client_session')
+function rejectedForBrowserExecution(error: unknown): { code: 'client_mode' | 'requires_client_session', ordinals?: unknown } | undefined {
+	type Rejection = { code?: string, ordinals?: unknown }
+	const response = (error as { response?: { status: number, data?: Rejection & { ocs?: { data?: Rejection } } } } | null)?.response
+	if (response?.status !== 409) {
+		return
+	}
+	const { code, ordinals } = response.data?.ocs?.data ?? response.data ?? {}
+	if (code === 'client_mode' || code === 'requires_client_session') {
+		return { code, ordinals }
+	}
 }
 
 /**
@@ -200,11 +206,12 @@ export async function runFileOperationBatch(
 		batchRequestId: string,
 		indexes: number[],
 		davEntries: Array<Omit<FileOperationEntry, 'status' | 'error'>>,
-	) => {
+		attempt = 0,
+	): Promise<void> => {
 		let accepted = false
 		try {
 			const { data } = await axios.post<OCSResponse<ServerBatch> | ServerBatch>(endpoint, {
-				requestId: batchRequestId,
+				requestId: attempt === 0 ? batchRequestId : batchRequestId + '-' + attempt,
 				operation,
 				entries: davEntries,
 			})
@@ -251,8 +258,26 @@ export async function runFileOperationBatch(
 				}
 			}
 		} catch (error) {
-			if (!accepted && rejectedForBrowserExecution(error)) {
+			const fallback = !accepted ? rejectedForBrowserExecution(error) : undefined
+			if (fallback?.code === 'client_mode' || (fallback?.code === 'requires_client_session' && fallback.ordinals === undefined)) {
 				await runBrowser(indexes)
+				return
+			}
+			const ordinals = fallback?.ordinals
+			if (Array.isArray(ordinals) && ordinals.length > 0
+				&& ordinals.every((ordinal) => Number.isInteger(ordinal) && ordinal >= 0 && ordinal < indexes.length)) {
+				const sessionOrdinals = new Set<number>(ordinals)
+				const browserIndexes = indexes.filter((_index, ordinal) => sessionOrdinals.has(ordinal))
+				const serverIndexes = indexes.filter((_index, ordinal) => !sessionOrdinals.has(ordinal))
+				const serverEntries = davEntries.filter((_entry, ordinal) => !sessionOrdinals.has(ordinal))
+				if (serverIndexes.length > 0) {
+					await Promise.all([
+						runServer(batchRequestId, serverIndexes, serverEntries, attempt + 1),
+						runBrowser(browserIndexes),
+					])
+				} else {
+					await runBrowser(browserIndexes)
+				}
 				return
 			}
 			logger.warn('Could not dispatch or observe a server file operation', { error, operation, batchRequestId })
