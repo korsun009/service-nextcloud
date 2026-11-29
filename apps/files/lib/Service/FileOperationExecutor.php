@@ -22,6 +22,8 @@ use OCA\Files_Trashbin\Sabre\ITrash;
 use OCA\Files_Trashbin\Trash\ITrashItem;
 use OCA\Files_Trashbin\Trash\ITrashManager;
 use OCA\Files_Trashbin\Trash\LegacyTrashBackend;
+use OCA\Files_Trashbin\Trash\TrashItem;
+use OCA\Files_Trashbin\Trashbin;
 use OCP\App\IAppManager;
 use OCP\IAppConfig;
 use OCP\Config\IUserConfig;
@@ -31,6 +33,7 @@ use OCP\Files\Mount\IMountPoint;
 use OCP\Files\ISetupManager;
 use OCP\Files\NotFoundException;
 use OCP\Files\NotPermittedException;
+use OCP\Files\Storage\ILockingStorage;
 use OCP\Files\Storage\IStorage;
 use OCP\Files\StorageNotAvailableException;
 use OCP\IConfig;
@@ -114,6 +117,14 @@ class FileOperationExecutor {
 			$entry = $this->normalizeEntry($uid, $operation, $entry);
 		} catch (InvalidArgumentException) {
 			return ['status' => 'failed', 'error' => 'invalid_operation_entry'];
+		}
+		if (array_key_exists('trashRecordId', $entry)) {
+			if (!isset($entry['trashRecordId'], $entry['fileId'])) {
+				return ['status' => 'failed', 'error' => 'trash_snapshot_identity_unavailable'];
+			}
+			if (!$this->config->getSystemValueBool('filelocking.enabled', true)) {
+				return ['status' => 'failed', 'error' => 'requires_client_session'];
+			}
 		}
 
 		$owner = $this->users->get($uid);
@@ -253,7 +264,7 @@ class FileOperationExecutor {
 				|| ($destination !== null && rawurldecode($entry['destination']) !== $server->calculateUri($destination))) {
 				throw new PreconditionFailed('File operation path did not resolve as submitted');
 			}
-			$this->checkSourceId($server, $source, $entry['fileId']);
+			$this->checkSourceId($server, $source, $entry['fileId'], $entry['trashRecordId'] ?? null);
 			if ($destination !== null && isset($entry['destinationEtag'])) {
 				$node = $this->checkDestinationEtag($server, rawurldecode($entry['destination']), $entry['destinationEtag']);
 				$replacementId = $node->getId();
@@ -266,7 +277,7 @@ class FileOperationExecutor {
 		if ($sourcePath === null) {
 			$server->on('beforeUnbind', function () use ($server, $source, $entry, $owner, &$sourcePath, &$mutationMayHaveStarted): void {
 				$server->tree->markDirty($source);
-				$node = $this->checkSourceId($server, $source, $entry['fileId']);
+				$node = $this->checkSourceId($server, $source, $entry['fileId'], $entry['trashRecordId'] ?? null);
 				if ($node instanceof ITrash) {
 					$item = $node->getFileInfo();
 					// The legacy listing exposes original names without the on-disk .d timestamp.
@@ -274,14 +285,32 @@ class FileOperationExecutor {
 						? Filesystem::normalizePath('/' . $owner->getUID() . '/files_trashbin/files/' . ltrim($item->getTrashPath(), '/'))
 						: Filesystem::normalizePath($item->getPath());
 				}
-				// The trash backend can remove versions before entering the View.
-				$mutationMayHaveStarted = true;
+				// Other trash deletes may remove versions before entering the View.
+				$mutationMayHaveStarted = !isset($entry['trashRecordId']);
 			}, 1000);
 		}
 
 		$response = $server->httpResponse;
+		$beforeTrashDelete = null;
+		$afterTrashDelete = null;
+		$invoke = static fn () => $server->invokeMethod($davRequest, $response);
+		$invokeWithTrashGuard = $invoke;
+		if (isset($entry['trashRecordId'])) {
+			$invokeWithTrashGuard = static function () use ($owner, $source, $entry, &$beforeTrashDelete, &$afterTrashDelete, $invoke): void {
+				Trashbin::withSnapshotDeletion(
+					$owner->getUID(),
+					substr($source, strrpos($source, '/') + 1),
+					$entry['trashRecordId'],
+					static function (\Closure $before, \Closure $after) use (&$beforeTrashDelete, &$afterTrashDelete): void {
+						$beforeTrashDelete = $before;
+						$afterTrashDelete = $after;
+					},
+					$invoke,
+				);
+			};
+		}
 		View::withMutationGuard(
-			function (string $mutation, array $paths) use ($operation, $entry, &$sourcePath, $destinationPath, &$replacementId, &$mutationMayHaveStarted): void {
+			function (string $mutation, array $paths) use ($server, $source, $operation, $entry, &$sourcePath, $destinationPath, &$replacementId, &$mutationMayHaveStarted, &$beforeTrashDelete): void {
 				if ($mutation === 'delete' && $destinationPath !== null && isset($paths[$destinationPath])) {
 					if ($replacementId === null || !isset($entry['destinationEtag'])) {
 						throw new PreconditionFailed('File operation destination cannot be replaced');
@@ -291,6 +320,18 @@ class FileOperationExecutor {
 					return;
 				} else {
 					$this->checkLockedIdentity($paths[$sourcePath], $entry['fileId']);
+					if (isset($entry['trashRecordId'])) {
+						if (!$paths[$sourcePath][0]?->instanceOfStorage(ILockingStorage::class)) {
+							throw new PreconditionFailed('The queued trash object cannot be locked');
+						}
+						$server->tree->markDirty($source);
+						$this->checkSourceId($server, $source, $entry['fileId'], $entry['trashRecordId']);
+						if ($beforeTrashDelete === null) {
+							throw new PreconditionFailed('The queued trash deletion did not resolve to its backend');
+						}
+						$mutationMayHaveStarted = true;
+						$beforeTrashDelete();
+					}
 					if ($destinationPath !== null) {
 						[$storage, $internalPath] = $paths[$destinationPath] ?? [null, ''];
 						if ($storage === null || $storage->file_exists($internalPath)) {
@@ -300,7 +341,18 @@ class FileOperationExecutor {
 				}
 				$mutationMayHaveStarted = true;
 			},
-			static fn () => $server->invokeMethod($davRequest, $response),
+			$invokeWithTrashGuard,
+			isset($entry['trashRecordId'])
+				? static function (string $path, mixed $result) use (&$sourcePath, &$afterTrashDelete): void {
+					if ($path !== $sourcePath) {
+						return;
+					}
+					if ($result !== true || $afterTrashDelete === null) {
+						throw new NotPermittedException('The queued trash deletion did not remove its source');
+					}
+					$afterTrashDelete();
+				}
+				: null,
 		);
 		$status = $response->getStatus();
 		if (in_array($status, [200, 201, 204], true) && $mutationMayHaveStarted) {
@@ -322,17 +374,25 @@ class FileOperationExecutor {
 		}
 	}
 
-	private function checkSourceId(SabreServer $server, string $source, int $expectedId): Node|ITrash {
+	private function checkSourceId(SabreServer $server, string $source, int $expectedId, ?int $trashRecordId = null): Node|ITrash {
 		try {
 			$node = $server->tree->getNodeForPath($source);
 		} catch (NotFound) {
 			throw new PreconditionFailed('File operation source disappeared');
 		}
-		if (($node instanceof Node && $node->getId() === $expectedId)
-			|| ($node instanceof ITrash && $node->getFileId() === $expectedId)) {
+		if ((($node instanceof Node && $node->getId() === $expectedId)
+				|| ($node instanceof ITrash && $node->getFileId() === $expectedId))
+			&& ($trashRecordId === null || $this->matchesTrashRecord($node, $trashRecordId))) {
 			return $node;
 		}
 		throw new PreconditionFailed('File operation source changed');
+	}
+
+	private function matchesTrashRecord(Node|ITrash $node, int $recordId): bool {
+		$item = $node instanceof ITrash ? $node->getFileInfo() : null;
+		return $item instanceof TrashItem
+			&& $item->getTrashBackend() instanceof LegacyTrashBackend
+			&& $item->getTrashRecordId() === $recordId;
 	}
 
 	private function checkDestinationEtag(SabreServer $server, string $path, string $etag): Node {
@@ -418,6 +478,14 @@ class FileOperationExecutor {
 				throw new InvalidArgumentException('Invalid source file ID');
 			}
 			$normalized['fileId'] = $entry['fileId'];
+		}
+		if (array_key_exists('trashRecordId', $entry)) {
+			if ($operation !== 'delete' || !str_starts_with($normalized['source'], 'trashbin/')
+				|| substr_count($normalized['source'], '/') !== 3
+				|| ($entry['trashRecordId'] !== null && (!isset($normalized['fileId']) || !is_int($entry['trashRecordId']) || $entry['trashRecordId'] <= 0))) {
+				throw new InvalidArgumentException('Invalid source trash record ID');
+			}
+			$normalized['trashRecordId'] = $entry['trashRecordId'];
 		}
 		return $normalized;
 	}

@@ -9,7 +9,8 @@ import type PQueue from 'p-queue'
 import { getCurrentUser } from '@nextcloud/auth'
 import axios from '@nextcloud/axios'
 import { t } from '@nextcloud/l10n'
-import { generateOcsUrl, generateRemoteUrl } from '@nextcloud/router'
+import { generateOcsUrl, generateRemoteUrl, generateUrl } from '@nextcloud/router'
+import { getSharingToken } from '@nextcloud/sharing/public'
 import { logger } from '../utils/logger.ts'
 
 export type FileOperation = 'move' | 'copy' | 'delete'
@@ -59,22 +60,25 @@ const eventTarget = new EventTarget()
 export const fileOperationEvents = eventTarget
 
 const pending = (status: FileOperationStatus) => status === 'queued' || status === 'running'
-const batchEndpoint = () => generateOcsUrl('apps/files/api/v1/operation-batches')
 const pollInterval = 1000
 const serverBatchLimit = 500
 
 /**
  * @param source Encoded node URL
+ * @param shareToken Current public folder's token
  */
-function davResource(source: string) {
+function davResource(source: string, shareToken: string | null) {
 	const root = new URL(generateRemoteUrl('dav'), window.location.href)
+	if (shareToken) {
+		root.pathname = root.pathname.replace(/\/remote\.php\/dav\/?$/, '/public.php/dav/files/' + encodeURIComponent(shareToken))
+	}
 	const url = new URL(source, root)
 	const prefix = root.pathname.replace(/\/$/, '') + '/'
 	if (url.origin !== root.origin || !url.pathname.startsWith(prefix) || url.search || url.hash) {
 		return
 	}
 	const resource = url.pathname.slice(prefix.length)
-	if (resource.startsWith('files/') || resource.startsWith('trashbin/')) {
+	if (shareToken || resource.startsWith('files/') || resource.startsWith('trashbin/')) {
 		return resource
 	}
 }
@@ -101,8 +105,8 @@ function operationFailure(error: unknown): Pick<FileOperationResult, 'status' | 
  * @param error Failure before enqueue was confirmed
  */
 function rejectedForBrowserExecution(error: unknown) {
-	const response = (error as { response?: { status: number, data?: OCSResponse<{ code?: string }> } } | null)?.response
-	const code = response?.data?.ocs?.data?.code
+	const response = (error as { response?: { status: number, data?: { code?: string, ocs?: { data?: { code?: string } } } } } | null)?.response
+	const code = response?.data?.ocs?.data?.code ?? response?.data?.code
 	return response?.status === 409 && (code === 'client_mode' || code === 'requires_client_session')
 }
 
@@ -187,6 +191,11 @@ export async function runFileOperationBatch(
 			setResult(index, { status: 'uncertain', error: t('files', 'Could not confirm the operation status') })
 		}
 	}
+	const shareToken = getSharingToken()
+	const endpoint = shareToken
+		? generateUrl('/apps/files/public-operation-batches/' + encodeURIComponent(shareToken))
+		: generateOcsUrl('apps/files/api/v1/operation-batches')
+	const batchFromResponse = (data: OCSResponse<ServerBatch> | ServerBatch) => 'ocs' in data ? data.ocs.data : data
 	const runServer = async (
 		batchRequestId: string,
 		indexes: number[],
@@ -194,12 +203,12 @@ export async function runFileOperationBatch(
 	) => {
 		let accepted = false
 		try {
-			const { data } = await axios.post<OCSResponse<ServerBatch>>(batchEndpoint(), {
+			const { data } = await axios.post<OCSResponse<ServerBatch> | ServerBatch>(endpoint, {
 				requestId: batchRequestId,
 				operation,
 				entries: davEntries,
 			})
-			let snapshot = data.ocs.data
+			let snapshot = batchFromResponse(data)
 			const serverBatchId = snapshot.id
 			accepted = true
 			for (const index of indexes) {
@@ -232,8 +241,8 @@ export async function runFileOperationBatch(
 				}
 				await new Promise((resolve) => setTimeout(resolve, pollInterval))
 				try {
-					const response = await axios.get<OCSResponse<ServerBatch>>(batchEndpoint() + '/' + encodeURIComponent(serverBatchId))
-					snapshot = response.data.ocs.data
+					const response = await axios.get<OCSResponse<ServerBatch> | ServerBatch>(endpoint + '/' + encodeURIComponent(serverBatchId))
+					snapshot = batchFromResponse(response.data)
 					consecutiveErrors = 0
 				} catch (error) {
 					if (++consecutiveErrors >= 3) {
@@ -259,19 +268,21 @@ export async function runFileOperationBatch(
 		}
 	}
 	try {
-		const authenticatedEntries = getCurrentUser() ? active : []
-		const serverEntries = authenticatedEntries.map((ordinal) => {
+		const potentialServerEntries = shareToken || getCurrentUser() ? active : []
+		const serverEntries = potentialServerEntries.map((ordinal) => {
 			const { source, destination, fileId, overwrite, destinationEtag } = entries[ordinal]!
 			return {
-				source: davResource(source),
-				destination: destination ? davResource(destination) : undefined,
+				source: davResource(source, shareToken),
+				destination: destination ? davResource(destination, shareToken) : undefined,
 				fileId,
 				overwrite,
 				destinationEtag,
 			}
 		})
 		const eligible = serverEntries.filter((entry): entry is (typeof serverEntries)[number] & { source: string } => Boolean(entry.source && (operation === 'delete' || entry.destination)))
-		if (eligible.length > 0 && eligible.length === active.length) {
+		if (eligible.length > 0 && eligible.length === active.length && shareToken) {
+			mode = 'server'
+		} else if (eligible.length > 0 && eligible.length === active.length) {
 			const { data } = await axios.get<OCSResponse<{ mode: FileOperationMode }>>(generateOcsUrl('apps/files/api/v1/operation-execution/mode'))
 			const configuredMode = data.ocs.data.mode
 			if (configuredMode !== 'client' && configuredMode !== 'server') {

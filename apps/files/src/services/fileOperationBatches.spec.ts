@@ -7,12 +7,15 @@ import type { FileOperationBatch } from './fileOperationBatches.ts'
 
 import { getCurrentUser } from '@nextcloud/auth'
 import axios from '@nextcloud/axios'
+import { getSharingToken } from '@nextcloud/sharing/public'
 import { beforeEach, expect, test, vi } from 'vitest'
 import { fileOperationEvents, runFileOperationBatch } from './fileOperationBatches.ts'
 
 vi.mock('@nextcloud/auth', () => ({ getCurrentUser: vi.fn(() => ({ uid: 'test' })) }))
+vi.mock('@nextcloud/sharing/public', () => ({ getSharingToken: vi.fn(() => null) }))
 vi.mock('@nextcloud/axios', () => ({ default: { get: vi.fn(), post: vi.fn() } }))
 vi.mock('@nextcloud/router', () => ({
+	generateUrl: (path: string) => path,
 	generateOcsUrl: (path: string) => '/ocs/v2.php/' + path,
 	generateRemoteUrl: (path: string) => 'https://cloud.example/cloud/remote.php/' + path,
 }))
@@ -25,6 +28,7 @@ const ocs = (data: object) => ({ data: { ocs: { data } } })
 
 beforeEach(() => {
 	vi.resetAllMocks()
+	vi.mocked(getSharingToken).mockReturnValue(null)
 	vi.mocked(getCurrentUser).mockReturnValue({ uid: 'test' } as ReturnType<typeof getCurrentUser>)
 })
 
@@ -111,6 +115,36 @@ test('a public WebDAV URL keeps its original transport', async () => {
 	expect(axios.get).not.toHaveBeenCalled()
 	expect(axios.post).not.toHaveBeenCalled()
 	expect(direct).toHaveBeenCalledExactlyOnceWith(entry, 0)
+})
+
+test('queues public web operations with share-relative paths', async () => {
+	vi.mocked(getSharingToken).mockReturnValue('token')
+	vi.mocked(axios.post).mockResolvedValue({ data: { id: serverBatchId, entries: [{ ordinal: 0, status: 'succeeded' }] } })
+	const direct = vi.fn()
+	const result = await runFileOperationBatch('delete', [
+		{ source: 'https://cloud.example/cloud/public.php/dav/files/token/sub/hello%20there.txt', fileId: 512 },
+	], direct, vi.fn())
+
+	expect(axios.get).not.toHaveBeenCalled()
+	expect(axios.post).toHaveBeenCalledExactlyOnceWith('/apps/files/public-operation-batches/token', {
+		requestId: expect.any(String),
+		operation: 'delete',
+		entries: [{ source: 'sub/hello%20there.txt', fileId: 512 }],
+	})
+	expect(result[0]!.status).toBe('succeeded')
+	expect(direct).not.toHaveBeenCalled()
+})
+
+test('keeps the native public operation when the public endpoint explicitly declines the batch', async () => {
+	vi.mocked(getSharingToken).mockReturnValue('token')
+	vi.mocked(axios.post).mockRejectedValue({ response: { status: 409, data: { code: 'client_mode' } } })
+	const direct = vi.fn().mockResolvedValue(undefined)
+	const entry = { source: 'https://cloud.example/cloud/public.php/dav/files/token/item.txt' }
+	const result = await runFileOperationBatch('delete', [entry], direct, vi.fn())
+
+	expect(axios.post).toHaveBeenCalledOnce()
+	expect(direct).toHaveBeenCalledExactlyOnceWith(entry, 0)
+	expect(result[0]!.mode).toBe('client')
 })
 
 test('does not issue a mutation if the configured mode cannot be read', async () => {

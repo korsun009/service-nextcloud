@@ -12,6 +12,7 @@ namespace OCA\Files\Tests\Service;
 use OCA\Files\Service\FileOperationExecutor;
 use OCA\Files\Service\FileOperationQueue;
 use OCA\Files\Service\FileOperationQueueRunner;
+use OCA\Files\Service\PublicFileOperationExecutor;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
 use RuntimeException;
@@ -52,7 +53,7 @@ class FileOperationQueueRunnerTest extends TestCase {
 			},
 		);
 
-		(new FileOperationQueueRunner($queue, $executor, new NullLogger()))->process('batch-id');
+		(new FileOperationQueueRunner($queue, $executor, new NullLogger(), $this->createStub(PublicFileOperationExecutor::class)))->process('batch-id');
 
 		self::assertSame([
 			['batch-id', 'token', 0, 'conflict', 'destination_exists'],
@@ -69,7 +70,22 @@ class FileOperationQueueRunnerTest extends TestCase {
 		$executor = $this->createMock(FileOperationExecutor::class);
 		$executor->expects($this->once())->method('execute')->willThrowException(new RuntimeException('Lost result'));
 
-		(new FileOperationQueueRunner($queue, $executor, new NullLogger()))->process();
+		(new FileOperationQueueRunner($queue, $executor, new NullLogger(), $this->createStub(PublicFileOperationExecutor::class)))->process();
+	}
+
+	public function testGuestOperationsUseTheScopedExecutor(): void {
+		$binding = ['shareId' => 'ocinternal:123', 'seal' => 'proof', 'expiresAt' => 100];
+		$entry = ['source' => 'a.txt', 'fileId' => 12];
+		$queue = $this->createMock(FileOperationQueue::class);
+		$queue->method('claim')->willReturn(self::CLAIM + ['public_context' => json_encode($binding, JSON_THROW_ON_ERROR)]);
+		$queue->method('claimEntry')->willReturnOnConsecutiveCalls(['ordinal' => 0, 'payload' => $entry], null);
+		$queue->expects(self::once())->method('finishEntry')->with('batch-id', 'token', 0, 'succeeded', null)->willReturn(true);
+		$executor = $this->createMock(FileOperationExecutor::class);
+		$executor->expects(self::never())->method('execute');
+		$public = $this->createMock(PublicFileOperationExecutor::class);
+		$public->expects(self::once())->method('execute')->with($binding, 'move', $entry)->willReturn(['status' => 'succeeded']);
+
+		(new FileOperationQueueRunner($queue, $executor, new NullLogger(), $public))->process();
 	}
 
 	public function testContendedBatchDoesNotInvokeTheExecutor(): void {
@@ -79,6 +95,6 @@ class FileOperationQueueRunnerTest extends TestCase {
 		$executor = $this->createMock(FileOperationExecutor::class);
 		$executor->expects($this->never())->method('execute');
 
-		(new FileOperationQueueRunner($queue, $executor, new NullLogger()))->process('contended');
+		(new FileOperationQueueRunner($queue, $executor, new NullLogger(), $this->createStub(PublicFileOperationExecutor::class)))->process('contended');
 	}
 }

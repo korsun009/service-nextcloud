@@ -54,6 +54,23 @@ class FileOperationQueueTest extends TestCase {
 		parent::tearDown();
 	}
 
+	public function testPublicBatchesAreScopedToTheirGuestSession(): void {
+		$entry = ['source' => 'test.txt', 'fileId' => 31];
+		$context = ['shareId' => 'ocinternal:1', 'seal' => 'server-proof'];
+		$this->batchIds[] = $id = $this->queue->enqueue($this->owner, 'test-guest-request', 'delete', hash('sha256', 'guest'), [$entry], $context);
+		self::assertNull($this->queue->get($this->owner, $id));
+		self::assertNull($this->queue->get('another-guest', $id, true));
+		self::assertNull($this->queue->findRequest($this->owner, 'test-guest-request'));
+		self::assertSame([], $this->queue->listRecent($this->owner));
+		$guestBatch = $this->queue->get($this->owner, $id, true);
+		self::assertSame($id, $guestBatch['id']);
+		self::assertSame([$entry['source']], array_column($guestBatch['entries'], 'source'));
+		self::assertArrayNotHasKey('public_context', $guestBatch);
+		self::assertSame($context, json_decode($this->queue->claim($id)['public_context'], true, flags: JSON_THROW_ON_ERROR));
+		$this->queue->deleteForUser($this->owner);
+		self::assertSame($id, $this->queue->get($this->owner, $id, true)['id']);
+	}
+
 	public function testRequestReplayAndOwnerIsolation(): void {
 		$id = $this->enqueue();
 		self::assertNull($this->queue->get('another-user', $id));

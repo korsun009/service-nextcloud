@@ -74,6 +74,8 @@ use Psr\Log\LoggerInterface;
 class View {
 	/** @var (\Closure(string, array<string, array{?IStorage, string}>): void)|null */
 	private static ?\Closure $mutationGuard = null;
+	/** @var (\Closure(string, mixed): void)|null */
+	private static ?\Closure $deleteResultGuard = null;
 
 	private string $fakeRoot = '';
 	private ILockingProvider $lockingProvider;
@@ -87,24 +89,29 @@ class View {
 	 * used by the native trash backends. Callers match the absolute paths they own.
 	 *
 	 * @param \Closure(string, array<string, array{?IStorage, string}>): void $guard
+	 * @param (\Closure(string, mixed): void)|null $deleteResultGuard Observes the storage result for unlink and rmdir while locked
 	 * @template T
 	 * @param \Closure(): T $operation
 	 * @return T
 	 */
-	public static function withMutationGuard(\Closure $guard, \Closure $operation): mixed {
+	public static function withMutationGuard(\Closure $guard, \Closure $operation, ?\Closure $deleteResultGuard = null): mixed {
 		$previousGuard = self::$mutationGuard;
+		$previousDeleteResultGuard = self::$deleteResultGuard;
 		self::$mutationGuard = $guard;
+		self::$deleteResultGuard = $deleteResultGuard;
 		try {
 			return $operation();
 		} finally {
 			self::$mutationGuard = $previousGuard;
+			self::$deleteResultGuard = $previousDeleteResultGuard;
 		}
 	}
 
 	/**
+	 * @param list<string> $prelockedPaths Absolute paths locked by the caller for the lifetime of this view
 	 * @throws \Exception If $root contains an invalid path
 	 */
-	public function __construct(string $root = '') {
+	public function __construct(string $root = '', private readonly array $prelockedPaths = []) {
 		if (!Filesystem::isValidPath($root)) {
 			throw new \Exception();
 		}
@@ -1279,6 +1286,12 @@ class View {
 					} else {
 						$result = $storage->$operation($internalPath);
 					}
+					if ($result !== false && in_array('delete', $hooks, true)) {
+						$this->removeUpdate($storage, $internalPath);
+					}
+					if (self::$deleteResultGuard !== null && ($operation === 'rmdir' || $operation === 'unlink')) {
+						(self::$deleteResultGuard)($absolutePath, $result);
+					}
 				} catch (\Exception $e) {
 					if (in_array('write', $hooks, true) || in_array('delete', $hooks, true)) {
 						$this->unlockFile($path, ILockingProvider::LOCK_EXCLUSIVE);
@@ -1288,9 +1301,6 @@ class View {
 					throw $e;
 				}
 
-				if ($result !== false && in_array('delete', $hooks, true)) {
-					$this->removeUpdate($storage, $internalPath);
-				}
 				if ($result !== false && in_array('write', $hooks, true) && $operation !== 'fopen' && $operation !== 'touch') {
 					$isCreateOperation = $operation === 'mkdir' || ($operation === 'file_put_contents' && in_array('create', $hooks, true));
 					$sizeDifference = $operation === 'mkdir' ? 0 : $result;
@@ -2267,18 +2277,21 @@ class View {
 	}
 
 	/**
-	 * Only lock files in data/user/files/
+	 * Lock user files and the legacy trash filesystem.
 	 *
 	 * @param string $path Absolute path to the file/folder we try to (un)lock
 	 * @return bool
 	 */
 	protected function shouldLockFile($path) {
 		$path = Filesystem::normalizePath($path);
+		if (in_array($path, $this->prelockedPaths, true)) {
+			return false;
+		}
 
 		$pathSegments = explode('/', $path);
 		if (isset($pathSegments[2])) {
-			// E.g.: /username/files/path-to-file
-			return ($pathSegments[2] === 'files') && (count($pathSegments) > 3);
+			return $pathSegments[2] === 'files_trashbin'
+				|| ($pathSegments[2] === 'files' && count($pathSegments) > 3);
 		}
 
 		return !str_starts_with($path, '/appdata_');

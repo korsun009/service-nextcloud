@@ -642,6 +642,40 @@ class ViewTest extends \Test\TestCase {
 		self::assertTrue($view->$method(...$arguments));
 	}
 
+	public function testTrashDeleteGuardObservesStorageFailureWhileSourceIsLocked(): void {
+		$storage = $this->getMockBuilder(Temporary::class)
+			->onlyMethods(['unlink'])
+			->getMock();
+		$source = 'archive.d1700000000';
+		$storage->expects(self::once())->method('unlink')->with($source)->willReturn(false);
+		$root = '/' . self::$user . '/files_trashbin/files';
+		Filesystem::mount($storage, [], $root);
+		$view = new View($root);
+		self::assertNotFalse($view->file_put_contents($source, 'retained'));
+		$locking = Server::get(ILockingProvider::class);
+		$lockKey = 'files/' . md5($storage->getId() . '::' . $source);
+		$rejection = new \RuntimeException('The storage returned a failed deletion');
+
+		try {
+			View::withMutationGuard(
+				static function (): void {},
+				static fn () => $view->unlink($source),
+				static function (string $path, mixed $result) use ($root, $source, $locking, $lockKey, $rejection): never {
+					self::assertSame($root . '/' . $source, $path);
+					self::assertFalse($result);
+					self::assertTrue($locking->isLocked($lockKey, ILockingProvider::LOCK_EXCLUSIVE));
+					throw $rejection;
+				},
+			);
+			self::fail('The scoped result guard did not observe the failed deletion');
+		} catch (\RuntimeException $actual) {
+			self::assertSame($rejection, $actual);
+		}
+
+		self::assertTrue($storage->file_exists($source));
+		self::assertFalse($locking->isLocked($lockKey, ILockingProvider::LOCK_EXCLUSIVE));
+	}
+
 	public static function rmdirOrUnlinkDataProvider(): array {
 		return [['rmdir'], ['unlink']];
 	}

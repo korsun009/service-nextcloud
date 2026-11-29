@@ -17,6 +17,7 @@ class FileOperationQueueRunner {
 		private FileOperationQueue $queue,
 		private FileOperationExecutor $executor,
 		private LoggerInterface $logger,
+		private PublicFileOperationExecutor $publicExecutor,
 	) {
 	}
 
@@ -34,7 +35,9 @@ class FileOperationQueueRunner {
 					break;
 				}
 				try {
-					$result = $this->executor->execute($batch['owner'], $batch['operation'], $entry['payload']);
+					$result = isset($batch['public_context'])
+						? $this->publicExecutor->execute(json_decode($batch['public_context'], true, flags: JSON_THROW_ON_ERROR), $batch['operation'], $entry['payload'])
+						: $this->executor->execute($batch['owner'], $batch['operation'], $entry['payload']);
 					$status = $result['status'] ?? null;
 					$error = $result['error'] ?? null;
 					if (!in_array($status, FileOperationQueue::TERMINAL_RESULT, true)) {

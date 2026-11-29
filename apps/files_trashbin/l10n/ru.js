@@ -24,6 +24,11 @@ OC.L10N.register(
     "No deleted files" : "Нет удалённых файлов",
     "Files and folders you have deleted will show up here" : "Здесь появятся удалённые вами файлы и папки",
     "All files have been permanently deleted" : "Все файлы удалены без возможности восстановления",
-    "Failed to empty deleted files" : "Не удалось очистить удалённые файлы"
+    "Failed to empty deleted files" : "Не удалось очистить удалённые файлы",
+    "Emptying deleted files on the server" : "Сервер очищает корзину",
+    "Could not confirm the trash cleanup status" : "Не удалось подтвердить статус очистки корзины",
+    "This trash cannot be emptied in server mode" : "Эту корзину нельзя очистить в серверном режиме",
+    "Some files could not be permanently deleted" : "Часть файлов не удалось удалить навсегда",
+    "Files from the cleanup request have been permanently deleted" : "Файлы из запроса на очистку удалены навсегда"
 },
 "nplurals=4; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<12 || n%100>14) ? 1 : n%10==0 || (n%10>=5 && n%10<=9) || (n%100>=11 && n%100<=14)? 2 : 3);");

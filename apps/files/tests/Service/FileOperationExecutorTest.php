@@ -11,10 +11,14 @@ namespace OCA\Files\Tests\Service;
 
 use OCA\Files\Service\FileOperationExecutor;
 use OCA\Files\Service\FileOperationRequiresClientSession;
+use OCA\Files_Trashbin\Sabre\ITrash;
+use OCA\Files_Trashbin\Trash\LegacyTrashBackend;
+use OCA\Files_Trashbin\Trash\TrashItem;
 use OCP\App\IAppManager;
 use OCP\IAppConfig;
 use OCP\Config\IUserConfig;
 use OCP\Encryption\IManager as EncryptionManager;
+use OCP\Files\FileInfo;
 use OCP\Files\IRootFolder;
 use OCP\Files\ISetupManager;
 use OCP\Files\Mount\IMountPoint;
@@ -148,6 +152,48 @@ class FileOperationExecutorTest extends TestCase {
 		]));
 	}
 
+	public function testPreservesTrashRecordIdentityForASnapshotEntry(): void {
+		$entry = [
+			'source' => 'trashbin/alice/trash/archive.d1700000000',
+			'fileId' => 42,
+			'trashRecordId' => 99,
+		];
+		self::assertSame($entry, $this->executor->validate('alice', 'delete', $entry));
+	}
+
+	public function testSnapshotIdentityRejectsAReplacementWithTheSameDavNameAndFileId(): void {
+		$file = $this->createStub(FileInfo::class);
+		$file->method('getId')->willReturn(42);
+		$item = new TrashItem(
+			$this->createStub(LegacyTrashBackend::class),
+			'archive',
+			1700000000,
+			'/archive.d1700000000',
+			$file,
+			$this->createStub(IUser::class),
+			null,
+			99,
+		);
+		$node = $this->createStub(ITrash::class);
+		$node->method('getFileId')->willReturn(42);
+		$node->method('getFileInfo')->willReturn($item);
+		$matches = new \ReflectionMethod($this->executor, 'matchesTrashRecord');
+
+		self::assertTrue($matches->invoke($this->executor, $node, 99));
+		self::assertFalse($matches->invoke($this->executor, $node, 98));
+	}
+
+	public function testSnapshotWithoutGenerationFailsBeforeSettingUpAWorkerSession(): void {
+		self::assertSame([
+			'status' => 'failed',
+			'error' => 'trash_snapshot_identity_unavailable',
+		], $this->executor->execute('alice', 'delete', [
+			'source' => 'trashbin/alice/trash/archive.d1700000000',
+			'fileId' => 42,
+			'trashRecordId' => null,
+		]));
+	}
+
 	#[DataProvider('invalidEntryProvider')]
 	public function testRejectsInvalidOrOutOfScopeResources(string $operation, array $entry): void {
 		$this->expectException(\InvalidArgumentException::class);
@@ -168,6 +214,8 @@ class FileOperationExecutorTest extends TestCase {
 			'DAV query' => ['delete', ['source' => 'files/alice/item?x=y']],
 			'home' => ['delete', ['source' => 'files/alice']],
 			'trash root' => ['delete', ['source' => 'trashbin/alice/trash']],
+			'trash record on live file' => ['delete', ['source' => 'files/alice/item', 'trashRecordId' => 99]],
+			'invalid trash record' => ['delete', ['source' => 'trashbin/alice/trash/item', 'trashRecordId' => -1]],
 			'special endpoint' => ['delete', ['source' => 'uploads/alice/workspace/item']],
 			'trash restore route' => ['move', ['source' => 'trashbin/alice/trash/item', 'destination' => 'files/alice/item']],
 			'not an operation' => ['propfind', ['source' => 'files/alice/item']],

@@ -27,20 +27,21 @@ class FileOperationQueue {
 	) {
 	}
 
-	public function findRequest(string $owner, string $requestId): ?array {
+	public function findRequest(string $owner, string $requestId, bool $public = false): ?array {
 		$qb = $this->db->getQueryBuilder();
 		$qb->select('id', 'payload_hash')->from(self::BATCHES)
 			->where($this->eq($qb, 'owner', $owner))
-			->andWhere($this->eq($qb, 'request_id', $requestId));
+			->andWhere($this->eq($qb, 'request_id', $requestId))
+			->andWhere($this->publicScope($qb, $public));
 		return $this->one($qb);
 	}
 
-	public function enqueue(string $owner, string $requestId, string $operation, string $payloadHash, array $entries): string {
+	public function enqueue(string $owner, string $requestId, string $operation, string $payloadHash, array $entries, ?array $publicContext = null): string {
 		$id = bin2hex(random_bytes(16));
 		$now = $this->time->getTime();
 		try {
-			$this->transaction(function () use ($id, $owner, $requestId, $operation, $payloadHash, $entries, $now): void {
-				$this->insert(self::BATCHES, [
+			$this->transaction(function () use ($id, $owner, $requestId, $operation, $payloadHash, $entries, $now, $publicContext): void {
+				$batch = [
 					'id' => $id,
 					'owner' => $owner,
 					'request_id' => $requestId,
@@ -50,7 +51,11 @@ class FileOperationQueue {
 					'entry_count' => count($entries),
 					'created_at' => $now,
 					'updated_at' => $now,
-				]);
+				];
+				if ($publicContext !== null) {
+					$batch['public_context'] = json_encode($publicContext, JSON_THROW_ON_ERROR);
+				}
+				$this->insert(self::BATCHES, $batch);
 				foreach ($entries as $ordinal => $entry) {
 					$this->insert(self::ITEMS, [
 						'batch_id' => $id,
@@ -64,7 +69,7 @@ class FileOperationQueue {
 			if ($error->getReason() !== Exception::REASON_UNIQUE_CONSTRAINT_VIOLATION) {
 				throw $error;
 			}
-			$prior = $this->findRequest($owner, $requestId);
+			$prior = $this->findRequest($owner, $requestId, $publicContext !== null);
 			if ($prior === null) {
 				throw $error;
 			}
@@ -76,11 +81,12 @@ class FileOperationQueue {
 		return $id;
 	}
 
-	public function get(string $owner, string $id): ?array {
+	public function get(string $owner, string $id, bool $public = false): ?array {
 		$qb = $this->db->getQueryBuilder();
 		$qb->select('*')->from(self::BATCHES)
 			->where($this->eq($qb, 'owner', $owner))
-			->andWhere($this->eq($qb, 'id', $id));
+			->andWhere($this->eq($qb, 'id', $id))
+			->andWhere($this->publicScope($qb, $public));
 		$batch = $this->one($qb);
 		if ($batch === null) {
 			return null;
@@ -94,6 +100,7 @@ class FileOperationQueue {
 		$qb = $this->db->getQueryBuilder();
 		$qb->select('*')->from(self::BATCHES)
 			->where($this->eq($qb, 'owner', $owner))
+			->andWhere($this->publicScope($qb, false))
 			->orderBy('created_at', 'DESC')->addOrderBy('id', 'DESC')->setMaxResults(50);
 		return array_map($this->presentBatch(...), $this->all($qb));
 	}
@@ -102,6 +109,7 @@ class FileOperationQueue {
 		do {
 			$batches = $this->db->getQueryBuilder();
 			$batches->select('id')->from(self::BATCHES)->where($this->eq($batches, 'owner', $owner))
+				->andWhere($this->publicScope($batches, false))
 				->orderBy('id', 'ASC')->setMaxResults(200);
 			$ids = array_column($this->all($batches), 'id');
 			$this->deleteBatches($ids);
@@ -109,11 +117,11 @@ class FileOperationQueue {
 	}
 
 	/**
-	 * @return array{id: string, owner: string, operation: string, claim_token: string}|null
+	 * @return array{id: string, owner: string, operation: string, claim_token: string, public_context: ?string}|null
 	 */
 	public function claim(?string $id = null): ?array {
 		$select = $this->db->getQueryBuilder();
-		$select->select('id', 'owner', 'operation')->from(self::BATCHES)
+		$select->select('id', 'owner', 'operation', 'public_context')->from(self::BATCHES)
 			->where($this->eq($select, 'state', 'queued'))
 			->orderBy('updated_at', 'ASC')->addOrderBy('id', 'ASC')->setMaxResults(1);
 		if ($id !== null) {
@@ -297,6 +305,10 @@ class FileOperationQueue {
 			'startedAt' => isset($row['started_at']) ? (int)$row['started_at'] : null,
 			'completedAt' => isset($row['completed_at']) ? (int)$row['completed_at'] : null,
 		];
+	}
+
+	private function publicScope(IQueryBuilder $qb, bool $public): string {
+		return $public ? $qb->expr()->isNotNull('public_context') : $qb->expr()->isNull('public_context');
 	}
 
 	private function eq(IQueryBuilder $qb, string $name, string|int $value): mixed {
