@@ -1,0 +1,314 @@
+/**
+ * SPDX-FileCopyrightText: 2026 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+import type { OCSResponse } from '@nextcloud/typings/ocs'
+import type PQueue from 'p-queue'
+
+import { getCurrentUser } from '@nextcloud/auth'
+import axios from '@nextcloud/axios'
+import { t } from '@nextcloud/l10n'
+import { generateOcsUrl, generateRemoteUrl } from '@nextcloud/router'
+import { logger } from '../utils/logger.ts'
+
+export type FileOperation = 'move' | 'copy' | 'delete'
+export type FileOperationMode = 'client' | 'server'
+export type FileOperationStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'conflict' | 'skipped' | 'cancelled' | 'uncertain'
+
+export interface FileOperationEntry {
+	source: string
+	destination?: string
+	overwrite?: boolean
+	destinationEtag?: string
+	fileId?: number
+	status?: 'skipped' | 'cancelled' | 'failed'
+	error?: string
+}
+
+export interface FileOperationResult extends Omit<FileOperationEntry, 'status'> {
+	ordinal: number
+	status: FileOperationStatus
+	mode: FileOperationMode | null
+	statusCode?: number
+	serverBatchId?: string
+	startedAt?: number
+	completedAt?: number
+	updatedAt: number
+}
+
+export interface FileOperationBatch {
+	id: string
+	requestId: string
+	operation: FileOperation
+	mode: FileOperationMode | null
+	entries: FileOperationResult[]
+	createdAt: number
+	observedFinished: boolean
+}
+
+type OperationRunner = (entry: FileOperationEntry, ordinal: number) => Promise<unknown>
+type ResultState = Pick<FileOperationResult, 'status' | 'error' | 'statusCode' | 'startedAt' | 'completedAt'>
+type ServerEntry = Pick<FileOperationResult, 'status' | 'statusCode'> & { ordinal: number, error?: string | null, startedAt?: number | null, completedAt?: number | null }
+interface ServerBatch {
+	id: string
+	entries: ServerEntry[]
+}
+
+const eventTarget = new EventTarget()
+export const fileOperationEvents = eventTarget
+
+const pending = (status: FileOperationStatus) => status === 'queued' || status === 'running'
+const batchEndpoint = () => generateOcsUrl('apps/files/api/v1/operation-batches')
+const pollInterval = 1000
+const serverBatchLimit = 500
+
+/**
+ * @param source Encoded node URL
+ */
+function davResource(source: string) {
+	const root = new URL(generateRemoteUrl('dav'), window.location.href)
+	const url = new URL(source, root)
+	const prefix = root.pathname.replace(/\/$/, '') + '/'
+	if (url.origin !== root.origin || !url.pathname.startsWith(prefix) || url.search || url.hash) {
+		return
+	}
+	const resource = url.pathname.slice(prefix.length)
+	if (resource.startsWith('files/') || resource.startsWith('trashbin/')) {
+		return resource
+	}
+}
+
+/**
+ * @param error Transport error
+ */
+function operationFailure(error: unknown): Pick<FileOperationResult, 'status' | 'error' | 'statusCode'> {
+	const response = (error as { response?: { status?: number }, status?: number } | null)?.response
+	const statusCode = response?.status ?? (error as { status?: number } | null)?.status
+	if (statusCode === 412) {
+		return { status: 'conflict', statusCode, error: t('files', 'A file or folder with that name already exists in this folder') }
+	}
+	if (statusCode === 423) {
+		return { status: 'failed', statusCode, error: t('files', 'The files are locked') }
+	}
+	if (statusCode === 404) {
+		return { status: 'failed', statusCode, error: t('files', 'The file does not exist anymore') }
+	}
+	return { status: 'failed', statusCode, error: t('files', 'File operation failed') }
+}
+
+/**
+ * @param error Failure before enqueue was confirmed
+ */
+function rejectedForBrowserExecution(error: unknown) {
+	const response = (error as { response?: { status: number, data?: OCSResponse<{ code?: string }> } } | null)?.response
+	const code = response?.data?.ocs?.data?.code
+	return response?.status === 409 && (code === 'client_mode' || code === 'requires_client_session')
+}
+
+/**
+ * Execute a browser file action and publish the same per-entry model for either mode.
+ *
+ * @param operation Operation to run
+ * @param entries Original positions, including skipped or invalid nodes
+ * @param executeInBrowser Browser DAV implementation
+ * @param onSuccess Refresh the file tree after a confirmed mutation
+ * @param scheduling Browser processing queue and whether it can schedule entries independently
+ * @param scheduling.queue Shared browser processing queue
+ * @param scheduling.parallel Whether to submit multiple browser entries concurrently
+ */
+export async function runFileOperationBatch(
+	operation: FileOperation,
+	entries: FileOperationEntry[],
+	executeInBrowser: OperationRunner,
+	onSuccess: OperationRunner,
+	scheduling?: { queue: PQueue, parallel?: boolean },
+): Promise<FileOperationResult[]> {
+	const requestId = crypto.randomUUID?.()
+		?? [...crypto.getRandomValues(new Uint8Array(16))].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+	const results: FileOperationResult[] = entries.map((entry, ordinal) => ({
+		...entry,
+		ordinal,
+		status: entry.status ?? 'queued',
+		mode: null,
+		updatedAt: Date.now(),
+	}))
+	const id = requestId
+	let mode: FileOperationMode | null = null
+	const createdAt = Date.now()
+	const active = entries.flatMap((entry, index) => entry.status === undefined ? [index] : [])
+	let announced = false
+	const publish = (observedFinished = false) => {
+		announced = true
+		eventTarget.dispatchEvent(new CustomEvent<FileOperationBatch>('file-operation-batch', {
+			detail: { id, requestId, operation, mode, entries: results.map((entry) => ({ ...entry })), createdAt, observedFinished },
+		}))
+	}
+	const setResult = (ordinal: number, state: ResultState) => {
+		results[ordinal] = { ...results[ordinal]!, ...state, updatedAt: Date.now() }
+		eventTarget.dispatchEvent(new CustomEvent('file-operation-entry', {
+			detail: { id, requestId, operation, mode, entry: { ...results[ordinal] } },
+		}))
+	}
+	const refresh = async (index: number) => {
+		try {
+			await onSuccess(entries[index]!, index)
+		} catch (error) {
+			logger.warn('Could not refresh the result of a confirmed file operation', { error, operation })
+		}
+	}
+	const runLocal = async (index: number) => {
+		setResult(index, { status: 'running', startedAt: Date.now() })
+		try {
+			await executeInBrowser(entries[index]!, index)
+			setResult(index, { status: 'succeeded', completedAt: Date.now() })
+			await refresh(index)
+		} catch (error) {
+			logger.debug('File operation failed', { operation, error })
+			const failure = operationFailure(error)
+			setResult(index, { ...failure, completedAt: Date.now() })
+		}
+	}
+	const scheduleLocal = (index: number) => scheduling ? scheduling.queue.add(() => runLocal(index)) : runLocal(index)
+	const runBrowser = async (indexes: number[]) => {
+		for (const index of indexes) {
+			results[index]!.mode = 'client'
+		}
+		if (scheduling?.parallel) {
+			await Promise.all(indexes.map(scheduleLocal))
+		} else {
+			for (const index of indexes) {
+				await scheduleLocal(index)
+			}
+		}
+	}
+	const markUnconfirmed = (indexes: number[]) => {
+		for (const index of indexes.filter((index) => pending(results[index]!.status))) {
+			setResult(index, { status: 'uncertain', error: t('files', 'Could not confirm the operation status') })
+		}
+	}
+	const runServer = async (
+		batchRequestId: string,
+		indexes: number[],
+		davEntries: Array<Omit<FileOperationEntry, 'status' | 'error'>>,
+	) => {
+		let accepted = false
+		try {
+			const { data } = await axios.post<OCSResponse<ServerBatch>>(batchEndpoint(), {
+				requestId: batchRequestId,
+				operation,
+				entries: davEntries,
+			})
+			let snapshot = data.ocs.data
+			const serverBatchId = snapshot.id
+			accepted = true
+			for (const index of indexes) {
+				results[index]!.serverBatchId = serverBatchId
+			}
+			const refreshed = new Set<number>()
+			let consecutiveErrors = 0
+			while (true) {
+				for (const { ordinal, status, error, statusCode, startedAt, completedAt } of snapshot.entries) {
+					const index = indexes[ordinal]
+					if (index === undefined) {
+						continue
+					}
+					if (results[index]!.status !== status || results[index]!.error !== (error ?? undefined)) {
+						setResult(index, {
+							status,
+							error: error ?? undefined,
+							statusCode,
+							startedAt: typeof startedAt === 'number' ? startedAt * 1000 : undefined,
+							completedAt: typeof completedAt === 'number' ? completedAt * 1000 : undefined,
+						})
+					}
+					if (status === 'succeeded' && !refreshed.has(index)) {
+						refreshed.add(index)
+						await refresh(index)
+					}
+				}
+				if (indexes.every((index) => !pending(results[index]!.status))) {
+					break
+				}
+				await new Promise((resolve) => setTimeout(resolve, pollInterval))
+				try {
+					const response = await axios.get<OCSResponse<ServerBatch>>(batchEndpoint() + '/' + encodeURIComponent(serverBatchId))
+					snapshot = response.data.ocs.data
+					consecutiveErrors = 0
+				} catch (error) {
+					if (++consecutiveErrors >= 3) {
+						throw error
+					}
+				}
+			}
+		} catch (error) {
+			if (!accepted && rejectedForBrowserExecution(error)) {
+				await runBrowser(indexes)
+				return
+			}
+			logger.warn('Could not dispatch or observe a server file operation', { error, operation, batchRequestId })
+			const failure = operationFailure(error)
+			const rejection = failure.statusCode && failure.statusCode >= 400 && failure.statusCode < 500
+			if (!accepted && rejection) {
+				for (const index of indexes) {
+					setResult(index, failure)
+				}
+				return
+			}
+			markUnconfirmed(indexes)
+		}
+	}
+	try {
+		const authenticatedEntries = getCurrentUser() ? active : []
+		const serverEntries = authenticatedEntries.map((ordinal) => {
+			const { source, destination, fileId, overwrite, destinationEtag } = entries[ordinal]!
+			return {
+				source: davResource(source),
+				destination: destination ? davResource(destination) : undefined,
+				fileId,
+				overwrite,
+				destinationEtag,
+			}
+		})
+		const eligible = serverEntries.filter((entry): entry is (typeof serverEntries)[number] & { source: string } => Boolean(entry.source && (operation === 'delete' || entry.destination)))
+		if (eligible.length > 0 && eligible.length === active.length) {
+			const { data } = await axios.get<OCSResponse<{ mode: FileOperationMode }>>(generateOcsUrl('apps/files/api/v1/operation-execution/mode'))
+			const configuredMode = data.ocs.data.mode
+			if (configuredMode !== 'client' && configuredMode !== 'server') {
+				throw new Error('Unexpected file operation mode')
+			}
+			mode = configuredMode
+		} else {
+			mode = 'client'
+		}
+		for (const index of active) {
+			results[index]!.mode = mode
+		}
+		publish()
+		if (mode === 'client') {
+			await runBrowser(active)
+		} else {
+			const chunks: Promise<void>[] = []
+			for (let offset = 0; offset < active.length; offset += serverBatchLimit) {
+				chunks.push(runServer(
+					requestId + '-' + chunks.length,
+					active.slice(offset, offset + serverBatchLimit),
+					eligible.slice(offset, offset + serverBatchLimit),
+				))
+			}
+			await Promise.all(chunks)
+		}
+	} catch (error) {
+		logger.warn('Could not dispatch or observe file operations', { error, operation, id })
+		if (!announced) {
+			publish()
+		}
+		const failure = operationFailure(error)
+		for (const index of active.filter((index) => pending(results[index]!.status))) {
+			setResult(index, failure)
+		}
+	} finally {
+		publish(true)
+	}
+	return results
+}

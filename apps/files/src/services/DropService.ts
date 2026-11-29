@@ -11,7 +11,7 @@ import { showError, showInfo, showSuccess, showWarning } from '@nextcloud/dialog
 import { t } from '@nextcloud/l10n'
 import { join } from '@nextcloud/paths'
 import { getUploader, hasConflict, Upload, UploadStatus } from '@nextcloud/upload'
-import { handleCopyMoveNodesTo, HintException } from '../actions/moveOrCopyAction.ts'
+import { handleCopyMoveNodesTo } from '../actions/moveOrCopyAction.ts'
 import { MoveCopyAction } from '../actions/moveOrCopyActionUtils.ts'
 import { createUploadBatch } from '../store/uploadBatches.ts'
 import { logger } from '../utils/logger.ts'
@@ -303,32 +303,27 @@ export async function onDropExternalFiles(root: RootDirectory, destination: IFol
  *
  * @param nodes - The nodes being dropped
  * @param destination - The destination folder
- * @param contents - The contents of the destination folder
+ * @param contents - Fresh, unfiltered contents of the destination folder, if already read
  * @param isCopy - Whether the operation is a copy
  */
-export async function onDropInternalFiles(nodes: INode[], destination: IFolder, contents: INode[], isCopy = false) {
-	// Check for conflicts on root elements
-	if (await hasConflict(nodes, contents)) {
-		nodes = await resolveConflict(nodes, destination, contents)
-	}
-
+export async function onDropInternalFiles(nodes: INode[], destination: IFolder, contents?: INode[], isCopy = false) {
 	if (nodes.length === 0) {
 		logger.info('No files to process', { nodes })
 		showInfo(t('files', 'No files to process'))
-		return
+		return []
 	}
 
 	try {
-		const promises = Array.fromAsync(handleCopyMoveNodesTo(nodes, destination, isCopy ? MoveCopyAction.COPY : MoveCopyAction.MOVE))
-		await promises
-		logger.debug('Files copy/move successful')
-		showSuccess(isCopy ? t('files', 'Files copied successfully') : t('files', 'Files moved successfully'))
+		const results = await handleCopyMoveNodesTo(nodes, destination, isCopy ? MoveCopyAction.COPY : MoveCopyAction.MOVE, contents)
+		if (results.includes(false)) {
+			showError(isCopy ? t('files', 'Some files could not be copied') : t('files', 'Some files could not be moved'))
+		} else if (results.includes(true)) {
+			showSuccess(isCopy ? t('files', 'Files copied successfully') : t('files', 'Files moved successfully'))
+		}
+		return results
 	} catch (error) {
 		logger.error('Error while processing dropped files', { error })
-		if (error instanceof HintException) {
-			showError(error.message)
-		} else {
-			showError(isCopy ? t('files', 'Some files could not be copied') : t('files', 'Some files could not be moved'))
-		}
+		showError(isCopy ? t('files', 'Some files could not be copied') : t('files', 'Some files could not be moved'))
+		return nodes.map(() => false)
 	}
 }

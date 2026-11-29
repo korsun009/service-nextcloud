@@ -1,0 +1,197 @@
+<?php
+
+declare(strict_types=1);
+
+/**
+ * SPDX-FileCopyrightText: 2026 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+namespace OCA\Files\Tests\Service;
+
+use OCA\Files\Service\FileOperationExecutor;
+use OCA\Files\Service\FileOperationRequiresClientSession;
+use OCP\App\IAppManager;
+use OCP\IAppConfig;
+use OCP\Config\IUserConfig;
+use OCP\Encryption\IManager as EncryptionManager;
+use OCP\Files\IRootFolder;
+use OCP\Files\ISetupManager;
+use OCP\Files\Mount\IMountPoint;
+use OCP\IConfig;
+use OCP\IRequestId;
+use OCP\IUser;
+use OCP\IUserManager;
+use OCP\IUserSession;
+use OCP\Lockdown\ILockdownManager;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+use Psr\Log\LoggerInterface;
+
+class FileOperationExecutorTest extends TestCase {
+	private FileOperationExecutor $executor;
+	private IRootFolder $root;
+	private IAppConfig $appConfig;
+	private EncryptionManager $encryption;
+
+	protected function setUp(): void {
+		parent::setUp();
+		$this->root = $this->createStub(IRootFolder::class);
+		$this->appConfig = $this->createStub(IAppConfig::class);
+		$this->encryption = $this->createStub(EncryptionManager::class);
+		$session = $this->createStub(IUserSession::class);
+		$alice = $this->createStub(IUser::class);
+		$alice->method('getUID')->willReturn('alice');
+		$alice->method('isEnabled')->willReturn(true);
+		$session->method('getUser')->willReturn($alice);
+		$this->executor = $this->makeExecutor($this->createStub(IUserManager::class), $session);
+	}
+
+	private function makeExecutor(IUserManager $manager, IUserSession $session, bool $filesystemAllowed = true): FileOperationExecutor {
+		$lockdown = $this->createStub(ILockdownManager::class);
+		$lockdown->method('canAccessFilesystem')->willReturn($filesystemAllowed);
+		return new FileOperationExecutor(
+			$manager,
+			$session,
+			$this->root,
+			$this->createStub(ISetupManager::class),
+			$this->createStub(IAppManager::class),
+			$this->appConfig,
+			$this->encryption,
+			$lockdown,
+			$this->createStub(IUserConfig::class),
+			$this->createStub(IRequestId::class),
+			$this->createStub(IConfig::class),
+			$this->createStub(LoggerInterface::class),
+		);
+	}
+
+	public function testRejectsSubmissionFromATokenWithoutFilesystemAccess(): void {
+		$session = $this->createStub(IUserSession::class);
+		$alice = $this->createStub(IUser::class);
+		$alice->method('getUID')->willReturn('alice');
+		$alice->method('isEnabled')->willReturn(true);
+		$session->method('getUser')->willReturn($alice);
+		$executor = $this->makeExecutor($this->createStub(IUserManager::class), $session, false);
+
+		$this->expectException(\InvalidArgumentException::class);
+		$executor->validate('alice', 'delete', ['source' => 'files/alice/item', 'fileId' => 42]);
+	}
+
+	#[DataProvider('sessionMountProvider')]
+	public function testSessionOnlyStorageFallsBackBeforeQueueing(string $path): void {
+		$sessionMount = $this->createStub(IMountPoint::class);
+		$sessionMount->method('getMountType')->willReturn('external-session');
+		$home = $this->createStub(IMountPoint::class);
+		$home->method('getMountType')->willReturn('home');
+		$this->root->method('getMount')->willReturnCallback(fn (string $fullPath) => $fullPath === $path ? $sessionMount : $home);
+
+		$this->expectException(FileOperationRequiresClientSession::class);
+		$this->executor->validate('alice', 'copy', [
+			'source' => 'files/alice/source',
+			'destination' => 'files/alice/destination',
+			'fileId' => 42,
+		]);
+	}
+
+	public static function sessionMountProvider(): array {
+		return [
+			'source' => ['/alice/files/source'],
+			'destination' => ['/alice/files/destination'],
+		];
+	}
+
+	public function testSessionEncryptionKeyNeverEntersTheQueue(): void {
+		$this->encryption->method('isEnabled')->willReturn(true);
+		$this->encryption->method('getDefaultEncryptionModuleId')->willReturn('OC_DEFAULT_MODULE');
+		$this->appConfig->method('getValueBool')->willReturn(false);
+
+		$this->expectException(FileOperationRequiresClientSession::class);
+		$this->executor->validate('alice', 'delete', ['source' => 'files/alice/source', 'fileId' => 42]);
+	}
+
+	public function testPreservesTheExplicitReplacementCondition(): void {
+		$entry = $this->executor->validate('alice', 'copy', [
+			'source' => 'files/alice/item',
+			'destination' => 'files/alice/other',
+			'overwrite' => true,
+			'destinationEtag' => '"destination-a3b9"',
+			'fileId' => 42,
+		]);
+
+		self::assertTrue($entry['overwrite']);
+		self::assertSame('"destination-a3b9"', $entry['destinationEtag']);
+	}
+
+	public function testCanonicalizesRelativeFileResourcesAndPreservesOverwriteIntent(): void {
+		$entry = $this->executor->validate('alice', 'move', [
+			'source' => 'files/alice/a%20file',
+			'destination' => '/files/alice/directory/a%20file',
+			'fileId' => 41,
+		]);
+
+		self::assertSame([
+			'source' => 'files/alice/a%20file',
+			'destination' => 'files/alice/directory/a%20file',
+			'overwrite' => false,
+			'fileId' => 41,
+		], $entry);
+	}
+
+	public function testOnlyTrashEntriesAreAcceptedForPermanentDelete(): void {
+		self::assertSame([
+			'source' => 'trashbin/alice/trash/archive.d1700000000',
+			'fileId' => 42,
+		], $this->executor->validate('alice', 'delete', [
+			'source' => 'trashbin/alice/trash/archive.d1700000000',
+			'fileId' => 42,
+		]));
+	}
+
+	#[DataProvider('invalidEntryProvider')]
+	public function testRejectsInvalidOrOutOfScopeResources(string $operation, array $entry): void {
+		$this->expectException(\InvalidArgumentException::class);
+		$this->executor->validate('alice', $operation, $entry + ['fileId' => 42]);
+	}
+
+	public static function invalidEntryProvider(): array {
+		return [
+			'other user' => ['delete', ['source' => 'files/bob/item']],
+			'other destination' => ['move', ['source' => 'files/alice/item', 'destination' => 'files/bob/item']],
+			'encoded traversal' => ['delete', ['source' => 'files/alice/%2e%2e/bob/item']],
+			'encoded separator' => ['delete', ['source' => 'files/alice/directory%2fitem']],
+			'encoded backslash' => ['delete', ['source' => 'files/alice/directory%5citem']],
+			'malformed escape' => ['delete', ['source' => 'files/alice/item%']],
+			'encoded null' => ['delete', ['source' => 'files/alice/item%00']],
+			'double leading slash' => ['delete', ['source' => '//files/alice/item']],
+			'foreign URL' => ['delete', ['source' => 'https://external.example/files/alice/item']],
+			'DAV query' => ['delete', ['source' => 'files/alice/item?x=y']],
+			'home' => ['delete', ['source' => 'files/alice']],
+			'trash root' => ['delete', ['source' => 'trashbin/alice/trash']],
+			'special endpoint' => ['delete', ['source' => 'uploads/alice/workspace/item']],
+			'trash restore route' => ['move', ['source' => 'trashbin/alice/trash/item', 'destination' => 'files/alice/item']],
+			'not an operation' => ['propfind', ['source' => 'files/alice/item']],
+			'string overwrite' => ['copy', ['source' => 'files/alice/item', 'destination' => 'files/alice/other', 'overwrite' => 'true']],
+			'copy into itself' => ['copy', ['source' => 'files/alice/item', 'destination' => 'files/alice/item/other']],
+			'copy over ancestor' => ['copy', ['source' => 'files/alice/item/file', 'destination' => 'files/alice/item', 'overwrite' => true]],
+			'ETag without explicit overwrite' => ['copy', ['source' => 'files/alice/item', 'destination' => 'files/alice/other', 'destinationEtag' => '"etag"']],
+			'ETag with conditional syntax' => ['copy', ['source' => 'files/alice/item', 'destination' => 'files/alice/other', 'overwrite' => true, 'destinationEtag' => '"etag]"']],
+		];
+	}
+
+	public function testRefusesToRunForADisabledAccount(): void {
+		$owner = $this->createStub(IUser::class);
+		$owner->method('getUID')->willReturn('alice');
+		$owner->method('isEnabled')->willReturn(false);
+		$users = $this->createMock(IUserManager::class);
+		$users->expects(self::once())->method('get')->with('alice')->willReturn($owner);
+		$session = $this->createMock(IUserSession::class);
+		$session->expects(self::never())->method('setVolatileActiveUser');
+		$executor = $this->makeExecutor($users, $session);
+
+		self::assertSame('failed', $executor->execute('alice', 'delete', [
+			'source' => 'files/alice/item',
+			'fileId' => 42,
+		])['status']);
+	}
+}

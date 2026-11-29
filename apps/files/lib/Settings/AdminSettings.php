@@ -10,6 +10,7 @@ namespace OCA\Files\Settings;
 
 use OCA\Files\AppInfo\Application;
 use OCA\Files\Service\ClickSettings;
+use OCA\Files\Service\FileOperationExecutionSettings;
 use OCA\Files\Service\OperationDisplaySettings;
 use OCA\Files\Service\SettingsService;
 use OCP\AppFramework\Http\TemplateResponse;
@@ -26,6 +27,7 @@ class AdminSettings implements ISettings {
 		private SettingsService $service,
 		private ClickSettings $clickSettings,
 		private OperationDisplaySettings $operationDisplaySettings,
+		private FileOperationExecutionSettings $fileOperationExecutionSettings,
 		private IURLGenerator $urlGenerator,
 		private IInitialState $initialState,
 	) {
@@ -52,6 +54,7 @@ class AdminSettings implements ISettings {
 
 		$this->initialState->provideInitialState('defaultSelectOnClick', $this->clickSettings->getDefault());
 		$this->initialState->provideInitialState('defaultOperationsBeta', $this->operationDisplaySettings->getDefault());
+		$this->initialState->provideInitialState('operationExecutionMode', $this->fileOperationExecutionSettings->getMode());
 
 		Util::addScript(Application::APP_ID, 'settings-admin');
 		return new TemplateResponse(Application::APP_ID, 'settings-admin', renderAs: TemplateResponse::RENDER_AS_BLANK);

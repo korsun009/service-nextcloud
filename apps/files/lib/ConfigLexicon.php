@@ -8,6 +8,7 @@ declare(strict_types=1);
 
 namespace OCA\Files;
 
+use OCA\Files\Service\FileOperationExecutionSettings;
 use OCA\Files\Service\OperationDisplaySettings;
 use OCP\Config\Lexicon\Entry;
 use OCP\Config\Lexicon\ILexicon;
@@ -85,6 +86,12 @@ class ConfigLexicon implements ILexicon {
 				ValueType::BOOL,
 				defaultRaw: false,
 				definition: 'Whether to enable the beta display for file operations by default',
+			),
+			new Entry(
+				FileOperationExecutionSettings::CONFIG_KEY,
+				ValueType::BOOL,
+				defaultRaw: false,
+				definition: 'Whether authenticated web Files operations are submitted to the server queue',
 			),
 		];
 	}

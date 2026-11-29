@@ -1,0 +1,163 @@
+<?php
+
+declare(strict_types=1);
+
+/**
+ * SPDX-FileCopyrightText: 2026 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+namespace OCA\Files\Tests\Service;
+
+use DomainException;
+use OCA\Files\Listener\CleanupFileOperationsListener;
+use OCA\Files\Service\FileOperationQueue;
+use OCP\AppFramework\Utility\ITimeFactory;
+use OCP\DB\QueryBuilder\IQueryBuilder;
+use OCP\IDBConnection;
+use OCP\IUser;
+use OCP\Server;
+use OCP\User\Events\UserDeletedEvent;
+use Override;
+use Test\TestCase;
+
+/**
+ * @group DB
+ */
+class FileOperationQueueTest extends TestCase {
+	private IDBConnection $db;
+	private FileOperationQueue $queue;
+	private string $owner;
+	private int $now;
+	private array $batchIds = [];
+
+	#[Override]
+	protected function setUp(): void {
+		parent::setUp();
+		$this->owner = 'operation-fixture-' . bin2hex(random_bytes(8));
+		$this->now = time();
+		$this->db = Server::get(IDBConnection::class);
+		$clock = $this->createStub(ITimeFactory::class);
+		$clock->method('getTime')->willReturnCallback(fn (): int => $this->now);
+		$this->queue = new FileOperationQueue($this->db, $clock);
+	}
+
+	#[Override]
+	protected function tearDown(): void {
+		if ($this->batchIds !== []) {
+			foreach (['files_op_batches' => 'id', 'files_op_items' => 'batch_id'] as $table => $column) {
+				$qb = $this->db->getQueryBuilder();
+				$ids = $qb->createNamedParameter($this->batchIds, IQueryBuilder::PARAM_STR_ARRAY);
+				$qb->delete($table)->where($qb->expr()->in($column, $ids))->executeStatement();
+			}
+		}
+		parent::tearDown();
+	}
+
+	public function testRequestReplayAndOwnerIsolation(): void {
+		$id = $this->enqueue();
+		self::assertNull($this->queue->get('another-user', $id));
+		self::assertSame([], $this->queue->listRecent('another-user'));
+		self::assertSame($id, $this->enqueue());
+		self::assertSame([$id], array_column($this->queue->listRecent($this->owner), 'id'));
+		self::assertSame([0, 1], array_column($this->queue->get($this->owner, $id)['entries'], 'ordinal'));
+
+		$this->expectException(DomainException::class);
+		$this->enqueue(str_repeat('2', 64));
+	}
+
+	public function testClaimsAreExclusiveAndResultsAreKeptInSubmissionOrder(): void {
+		$id = $this->enqueue();
+		$batch = $this->queue->claim($id);
+		self::assertNotNull($batch);
+		self::assertNull($this->queue->claim($id));
+		self::assertNull($this->queue->claimEntry($id, 'wrong-token'));
+		$first = $this->queue->claimEntry($id, $batch['claim_token']);
+		self::assertSame(0, $first['ordinal']);
+		self::assertFalse($this->queue->release($id, $batch['claim_token']));
+		self::assertTrue($this->queue->finishEntry($id, $batch['claim_token'], 0, 'conflict', 'destination_exists'));
+		self::assertTrue($this->queue->release($id, $batch['claim_token']));
+		$next = $this->queue->claim($id);
+		self::assertNotNull($next);
+		self::assertNotSame($batch['claim_token'], $next['claim_token']);
+		self::assertNull($this->queue->claimEntry($id, $batch['claim_token']));
+		self::assertSame(1, $this->queue->claimEntry($id, $next['claim_token'])['ordinal']);
+		self::assertTrue($this->queue->finishEntry($id, $next['claim_token'], 1, 'succeeded', null));
+		self::assertFalse($this->queue->release($id, $next['claim_token']));
+
+		$result = $this->queue->get($this->owner, $id);
+		self::assertSame('completed', $result['status']);
+		self::assertSame(['conflict', 'succeeded'], array_column($result['entries'], 'status'));
+		self::assertSame(['destination_exists', null], array_column($result['entries'], 'error'));
+	}
+
+	public function testRecoveryNeverRepeatsAnInterruptedWrite(): void {
+		$realNow = $this->now;
+		$this->now -= 43201;
+		$id = $this->enqueue();
+		$batch = $this->queue->claim($id);
+		self::assertNotNull($batch);
+		self::assertSame(0, $this->queue->claimEntry($id, $batch['claim_token'])['ordinal']);
+		$this->now = $realNow;
+		$this->queue->recoverAndPrune();
+
+		self::assertFalse($this->queue->finishEntry($id, $batch['claim_token'], 0, 'succeeded', null));
+		$result = $this->queue->get($this->owner, $id);
+		self::assertSame('queued', $result['status']);
+		self::assertSame(['uncertain', 'queued'], array_column($result['entries'], 'status'));
+
+		$next = $this->queue->claim($id);
+		self::assertNotNull($next);
+		self::assertSame(1, $this->queue->claimEntry($id, $next['claim_token'])['ordinal']);
+		self::assertTrue($this->queue->finishEntry($id, $next['claim_token'], 1, 'succeeded', null));
+		self::assertFalse($this->queue->release($id, $next['claim_token']));
+
+		$result = $this->queue->get($this->owner, $id);
+		self::assertSame('completed', $result['status']);
+		self::assertSame(['uncertain', 'succeeded'], array_column($result['entries'], 'status'));
+	}
+
+	public function testUserDeletionRemovesHistoryAndInvalidatesTheWorkerClaim(): void {
+		$id = $this->enqueue();
+		$batch = $this->queue->claim($id);
+		self::assertNotNull($batch);
+		self::assertSame(0, $this->queue->claimEntry($id, $batch['claim_token'])['ordinal']);
+
+		$otherOwner = $this->owner . '-other';
+		$otherId = $this->queue->enqueue($otherOwner, 'test-request', 'delete', str_repeat('1', 64), [
+			['source' => 'files/' . $otherOwner . '/a.txt', 'fileId' => 47],
+		]);
+		$this->batchIds[] = $otherId;
+
+		$user = $this->createStub(IUser::class);
+		$user->method('getUID')->willReturn($this->owner);
+		(new CleanupFileOperationsListener($this->queue))->handle(new UserDeletedEvent($user));
+
+		self::assertNull($this->queue->findRequest($this->owner, 'test-request'));
+		self::assertNull($this->queue->get($this->owner, $id));
+		self::assertSame([], $this->queue->listRecent($this->owner));
+		self::assertNull($this->queue->claimEntry($id, $batch['claim_token']));
+		self::assertFalse($this->queue->finishEntry($id, $batch['claim_token'], 0, 'succeeded', null));
+		self::assertFalse($this->queue->release($id, $batch['claim_token']));
+		self::assertSame($otherId, $this->queue->get($otherOwner, $otherId)['id']);
+		self::assertNotSame($id, $this->enqueue());
+
+		$qb = $this->db->getQueryBuilder();
+		$result = $qb->select('ordinal')->from('files_op_items')
+			->where($qb->expr()->eq('batch_id', $qb->createNamedParameter($id)))->executeQuery();
+		try {
+			self::assertFalse($result->fetchOne());
+		} finally {
+			$result->closeCursor();
+		}
+	}
+
+	private function enqueue(string $hash = ''): string {
+		$id = $this->queue->enqueue($this->owner, 'test-request', 'delete', $hash ?: str_repeat('1', 64), [
+			['source' => 'files/' . $this->owner . '/a.txt', 'fileId' => 45],
+			['source' => 'files/' . $this->owner . '/b.txt', 'fileId' => 46],
+		]);
+		$this->batchIds[] = $id;
+		return $id;
+	}
+}

@@ -3,16 +3,18 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-import type { IFileAction } from '@nextcloud/files'
+import type { IFileAction, INode } from '@nextcloud/files'
 import type { TriggeredActionContext, TriggeredBatchActionContext } from '../utils/actionUtils.ts'
 
 import CloseSvg from '@mdi/svg/svg/close.svg?raw'
 import NetworkOffSvg from '@mdi/svg/svg/network-off.svg?raw'
 import TrashCanSvg from '@mdi/svg/svg/trash-can-outline.svg?raw'
-import { Permission } from '@nextcloud/files'
+import { emit } from '@nextcloud/event-bus'
+import { FileType, Permission } from '@nextcloud/files'
 import { loadState } from '@nextcloud/initial-state'
 import { t } from '@nextcloud/l10n'
 import PQueue from 'p-queue'
+import { runFileOperationBatch } from '../services/fileOperationBatches.ts'
 import { logger } from '../utils/logger.ts'
 import { askConfirmation, canDisconnectOnly, canUnshareOnly, deleteNode, displayName, shouldAskForConfirmation } from './deleteUtils.ts'
 
@@ -66,9 +68,7 @@ export const action: IFileAction = {
 				return null
 			}
 
-			await deleteNode(nodes[0])
-
-			return true
+			return (await runDeleteAction(nodes))[0] ?? null
 		} catch (error) {
 			logger.error('Error while deleting a file', { error, source: nodes[0].source, node: nodes[0] })
 			return false
@@ -86,27 +86,10 @@ export const action: IFileAction = {
 
 		// If the user cancels the deletion, we don't want to do anything
 		if (confirm === false) {
-			return Promise.all(nodes.map(() => null))
+			return nodes.map(() => null)
 		}
 
-		// Map each node to a promise that resolves with the result of exec(node)
-		const promises = nodes.map((node) => {
-			// Create a promise that resolves with the result of exec(node)
-			const promise = new Promise<boolean>((resolve) => {
-				queue.add(async () => {
-					try {
-						await deleteNode(node)
-						resolve(true)
-					} catch (error) {
-						logger.error('Error while deleting a file', { error, source: node.source, node })
-						resolve(false)
-					}
-				})
-			})
-			return promise
-		})
-
-		return Promise.all(promises)
+		return runDeleteAction(nodes)
 	},
 
 	destructive: true,
@@ -116,4 +99,36 @@ export const action: IFileAction = {
 		description: t('files', 'Delete'),
 		key: 'Delete',
 	},
+}
+
+/**
+ * @param nodes Files and folders selected for deletion
+ */
+async function runDeleteAction(nodes: INode[]) {
+	const selected = new Set<string>()
+	const parents = nodes.filter((node) => node.type === FileType.Folder && (node.permissions & Permission.DELETE) !== 0)
+	const entries = nodes.map((node) => {
+		const entry = { source: node.encodedSource, fileId: node.fileid }
+		if ((node.permissions & Permission.DELETE) === 0) {
+			return { ...entry, status: 'failed' as const }
+		}
+		if (selected.has(node.source) || parents.some((parent) => node.source.startsWith(parent.source.replace(/\/$/, '') + '/'))) {
+			return { ...entry, status: 'skipped' as const }
+		}
+		selected.add(node.source)
+		return entry
+	})
+	const results = await runFileOperationBatch('delete', entries, async (_entry, index) => {
+		const node = nodes[index]!
+		try {
+			await deleteNode(node)
+		} catch (error) {
+			logger.error('Error while deleting a file', { error, source: node.source, node })
+			throw error
+		}
+	}, async (_entry, index) => {
+		emit('files:node:deleted', nodes[index]!)
+	}, { queue, parallel: true })
+
+	return results.map(({ status }) => status === 'skipped' || status === 'cancelled' ? null : status === 'succeeded')
 }

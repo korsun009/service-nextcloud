@@ -1,0 +1,123 @@
+/**
+ * SPDX-FileCopyrightText: 2026 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+import type { FileOperationBatch } from './fileOperationBatches.ts'
+
+import { getCurrentUser } from '@nextcloud/auth'
+import axios from '@nextcloud/axios'
+import { beforeEach, expect, test, vi } from 'vitest'
+import { fileOperationEvents, runFileOperationBatch } from './fileOperationBatches.ts'
+
+vi.mock('@nextcloud/auth', () => ({ getCurrentUser: vi.fn(() => ({ uid: 'test' })) }))
+vi.mock('@nextcloud/axios', () => ({ default: { get: vi.fn(), post: vi.fn() } }))
+vi.mock('@nextcloud/router', () => ({
+	generateOcsUrl: (path: string) => '/ocs/v2.php/' + path,
+	generateRemoteUrl: (path: string) => 'https://cloud.example/cloud/remote.php/' + path,
+}))
+
+const root = 'https://cloud.example/cloud/remote.php/dav/files/test/'
+const endpoint = '/ocs/v2.php/apps/files/api/v1/operation-batches'
+const modeEndpoint = '/ocs/v2.php/apps/files/api/v1/operation-execution/mode'
+const serverBatchId = 'batch-1'
+const ocs = (data: object) => ({ data: { ocs: { data } } })
+
+beforeEach(() => {
+	vi.resetAllMocks()
+	vi.mocked(getCurrentUser).mockReturnValue({ uid: 'test' } as ReturnType<typeof getCurrentUser>)
+})
+
+test('submits encoded resources and restores original positions when observing server results', async () => {
+	vi.mocked(axios.get).mockResolvedValue(ocs({ mode: 'server' }))
+	vi.mocked(axios.post).mockResolvedValue(ocs({
+		id: serverBatchId,
+		entries: [{ ordinal: 0, status: 'conflict', error: 'destination_changed' }, { ordinal: 1, status: 'succeeded' }],
+	}))
+	const direct = vi.fn()
+	const refresh = vi.fn()
+	const batches: FileOperationBatch[] = []
+	const capture = (event: Event) => batches.push((event as CustomEvent<FileOperationBatch>).detail)
+	fileOperationEvents.addEventListener('file-operation-batch', capture)
+	const first = { source: root + 'File%20%2B.txt', destination: root + 'target/File%20%2B.txt', overwrite: true, destinationEtag: '"target-etag"', fileId: 42 }
+	const skip = { source: root + 'folder/child.txt', status: 'skipped' as const }
+	const last = { source: root + 'last.txt', destination: root + 'target/last.txt', overwrite: false }
+	try {
+		const results = await runFileOperationBatch('move', [first, skip, last], direct, refresh)
+		expect(results.map(({ status }) => status)).toEqual(['conflict', 'skipped', 'succeeded'])
+		expect(results.map(({ serverBatchId: id }) => id)).toEqual([serverBatchId, undefined, serverBatchId])
+	} finally {
+		fileOperationEvents.removeEventListener('file-operation-batch', capture)
+	}
+
+	expect(axios.get).toHaveBeenCalledExactlyOnceWith(modeEndpoint)
+	expect(axios.post).toHaveBeenCalledExactlyOnceWith(endpoint, {
+		requestId: expect.any(String),
+		operation: 'move',
+		entries: [
+			{ ...first, source: 'files/test/File%20%2B.txt', destination: 'files/test/target/File%20%2B.txt' },
+			{ ...last, source: 'files/test/last.txt', destination: 'files/test/target/last.txt' },
+		],
+	})
+	expect(direct).not.toHaveBeenCalled()
+	expect(refresh).toHaveBeenCalledExactlyOnceWith(last, 2)
+	expect(batches.map(({ mode, observedFinished }) => [mode, observedFinished])).toEqual([['server', false], ['server', true]])
+})
+
+test('reads the server mode and preserves client DAV behavior when it says client', async () => {
+	vi.mocked(axios.get).mockResolvedValue(ocs({ mode: 'client' }))
+	const direct = vi.fn().mockResolvedValue(undefined)
+	const refresh = vi.fn().mockResolvedValue(undefined)
+	const entry = { source: root + 'file.txt' }
+	const results = await runFileOperationBatch('delete', [entry], direct, refresh)
+	expect(results[0]!.status).toBe('succeeded')
+	expect(axios.get).toHaveBeenCalledExactlyOnceWith(modeEndpoint)
+	expect(axios.post).not.toHaveBeenCalled()
+	expect(direct).toHaveBeenCalledExactlyOnceWith(entry, 0)
+	expect(refresh).toHaveBeenCalledExactlyOnceWith(entry, 0)
+})
+
+test('does not replay a server submission with an unknown result', async () => {
+	vi.mocked(axios.get).mockResolvedValue(ocs({ mode: 'server' }))
+	vi.mocked(axios.post).mockRejectedValue(new Error('Response was lost'))
+	const direct = vi.fn()
+	const refresh = vi.fn()
+	const results = await runFileOperationBatch('delete', [{ source: root + 'file.txt' }], direct, refresh)
+	expect(results[0]!.status).toBe('uncertain')
+	expect(axios.post).toHaveBeenCalledTimes(1)
+	expect(direct).not.toHaveBeenCalled()
+	expect(refresh).not.toHaveBeenCalled()
+})
+
+test.each(['client_mode', 'requires_client_session'])('uses browser DAV when the server rejects the submission before acceptance (%s)', async (code) => {
+	vi.mocked(axios.get).mockResolvedValue(ocs({ mode: 'server' }))
+	vi.mocked(axios.post).mockRejectedValue({ response: { status: 409, ...ocs({ code, ordinal: 0 }) } })
+	const entry = { source: root + 'file.txt' }
+	const skipped = { source: root + 'folder/child.txt', status: 'skipped' as const }
+	const direct = vi.fn().mockResolvedValue(undefined)
+	const refresh = vi.fn().mockResolvedValue(undefined)
+	const results = await runFileOperationBatch('delete', [skipped, entry], direct, refresh)
+	expect(results.map(({ status, mode }) => [status, mode])).toEqual([['skipped', null], ['succeeded', 'client']])
+	expect(axios.post).toHaveBeenCalledTimes(1)
+	expect(direct).toHaveBeenCalledExactlyOnceWith(entry, 1)
+	expect(refresh).toHaveBeenCalledExactlyOnceWith(entry, 1)
+})
+
+test('a public WebDAV URL keeps its original transport', async () => {
+	const direct = vi.fn().mockResolvedValue(undefined)
+	const entry = { source: 'https://cloud.example/cloud/public.php/dav/files/token/file.txt' }
+	const results = await runFileOperationBatch('delete', [entry], direct, vi.fn())
+	expect(results[0]!.status).toBe('succeeded')
+	expect(axios.get).not.toHaveBeenCalled()
+	expect(axios.post).not.toHaveBeenCalled()
+	expect(direct).toHaveBeenCalledExactlyOnceWith(entry, 0)
+})
+
+test('does not issue a mutation if the configured mode cannot be read', async () => {
+	vi.mocked(axios.get).mockRejectedValue(new Error('Failed mode read'))
+	const direct = vi.fn()
+	const results = await runFileOperationBatch('delete', [{ source: root + 'file.txt' }], direct, vi.fn())
+	expect(results[0]!.status).toBe('failed')
+	expect(axios.post).not.toHaveBeenCalled()
+	expect(direct).not.toHaveBeenCalled()
+})

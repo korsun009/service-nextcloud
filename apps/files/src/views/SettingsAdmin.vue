@@ -14,6 +14,7 @@ import NcCheckboxRadioSwitch from '@nextcloud/vue/components/NcCheckboxRadioSwit
 import NcSettingsSection from '@nextcloud/vue/components/NcSettingsSection'
 import SettingsClickBehavior from '../components/Settings/SettingsClickBehavior.vue'
 import SettingsOperationDisplay from '../components/Settings/SettingsOperationDisplay.vue'
+import SettingsOperationExecution from '../components/Settings/SettingsOperationExecution.vue'
 import SettingsSanitizeFilenames from '../components/Settings/SettingsSanitizeFilenames.vue'
 import { logger } from '../utils/logger.ts'
 
@@ -74,6 +75,7 @@ async function toggleWindowsFilenameSupport(enabled: boolean) {
 		</NcSettingsSection>
 		<SettingsClickBehavior />
 		<SettingsOperationDisplay />
+		<SettingsOperationExecution />
 	</div>
 </template>
 
