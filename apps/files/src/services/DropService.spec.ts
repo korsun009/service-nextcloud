@@ -4,17 +4,19 @@
  */
 
 import type { IFolder } from '@nextcloud/files'
+import type * as UploadModule from '@nextcloud/upload'
 import type { RootDirectory } from './DropServiceUtils.ts'
 
 import { showError, showInfo, showSuccess } from '@nextcloud/dialogs'
-import { getUploader, hasConflict } from '@nextcloud/upload'
+import { getUploader, hasConflict, UploadStatus } from '@nextcloud/upload'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { newNodeName } from '../utils/newNodeDialog.ts'
 import { onDropExternalFiles } from './DropService.ts'
 import { createDirectoryIfNotExists, Directory } from './DropServiceUtils.ts'
 
 vi.mock('@nextcloud/dialogs')
-vi.mock('@nextcloud/upload', () => ({
+vi.mock('@nextcloud/upload', async (importOriginal) => ({
+	...await importOriginal<typeof UploadModule>(),
 	getUploader: vi.fn(),
 	hasConflict: vi.fn(),
 }))
@@ -38,8 +40,9 @@ describe('onDropExternalFiles', () => {
 	beforeEach(() => {
 		vi.clearAllMocks()
 		vi.mocked(getUploader).mockReturnValue({
-			pause: vi.fn(),
-			start: vi.fn(),
+			eta: new EventTarget(),
+			queue: [],
+			finishUploadBatch: vi.fn(),
 		} as never)
 		vi.mocked(hasConflict).mockReturnValue(false)
 	})
@@ -75,5 +78,78 @@ describe('onDropExternalFiles', () => {
 		expect(uploads).toEqual([])
 		expect(showError).toHaveBeenCalledWith('Unable to create the directory folder')
 		expect(showSuccess).not.toHaveBeenCalled()
+	})
+
+	it('records every file and continues after an independent failure', async () => {
+		const rejected = new File(['a'], 'failed.txt')
+		const good = new File(['b'], 'ok.txt')
+		const blocked = new File(['c'], 'blocked.txt')
+		const folder = new Directory('folder', [rejected, good])
+		const locked = new Directory('locked', [blocked])
+		const root = new Directory('root', [folder, locked]) as RootDirectory
+		const eta = new EventTarget()
+		const entries: { path: string, status: string }[] = []
+		const completed = vi.fn()
+		eta.addEventListener('upload-batch-entry', (event) => {
+			entries.push((event as CustomEvent).detail)
+		})
+		eta.addEventListener('upload-batch-complete', completed)
+		const success = { status: UploadStatus.FINISHED }
+		const upload = vi.fn().mockRejectedValueOnce(new Error('write failed')).mockResolvedValueOnce(success)
+		vi.mocked(getUploader).mockReturnValue({ eta, upload, queue: [], finishUploadBatch: vi.fn() } as never)
+		vi.mocked(createDirectoryIfNotExists)
+			.mockResolvedValueOnce(undefined)
+			.mockRejectedValueOnce(new Error('directory is read-only'))
+
+		const uploaded = await onDropExternalFiles(root, { source: 'http://localhost/dav/files/user' } as IFolder, [])
+
+		expect(uploaded).toEqual([success])
+		expect(entries.filter(({ status }) => status === 'queued').map(({ path }) => path))
+			.toEqual(['folder', 'folder/failed.txt', 'folder/ok.txt', 'locked', 'locked/blocked.txt'])
+		expect(entries).toEqual(expect.arrayContaining([
+			expect.objectContaining({ path: 'folder/failed.txt', status: 'failed' }),
+			expect.objectContaining({ path: 'folder/ok.txt', status: 'finished' }),
+			expect.objectContaining({ path: 'locked/blocked.txt', status: 'blocked' }),
+		]))
+		expect(upload).toHaveBeenCalledTimes(2)
+		expect(completed).toHaveBeenCalledTimes(1)
+		expect(showSuccess).not.toHaveBeenCalled()
+	})
+
+	it('does not start queued files after cancellation during directory creation', async () => {
+		const root = new Directory('root', [
+			new Directory('folder', [new File(['a'], 'first.txt')]),
+			new File(['b'], 'second.txt'),
+		]) as RootDirectory
+		const eta = new EventTarget()
+		const entries: { path: string, status: string }[] = []
+		eta.addEventListener('upload-batch-entry', (event) => entries.push((event as CustomEvent).detail))
+		const queue: ReturnType<typeof getUploader>['queue'] = []
+		const upload = vi.fn()
+		const directoryStarted = Promise.withResolvers<void>()
+		const directorySettled = Promise.withResolvers<void>()
+		const finishUploadBatch = vi.fn((entry) => queue.splice(queue.indexOf(entry), 1))
+		vi.mocked(getUploader).mockReturnValue({ eta, upload, queue, finishUploadBatch } as never)
+		vi.mocked(createDirectoryIfNotExists).mockImplementation(() => {
+			directoryStarted.resolve()
+			return directorySettled.promise
+		})
+
+		const batch = onDropExternalFiles(root, { source: 'http://localhost/dav/files/user' } as IFolder, [])
+		try {
+			await directoryStarted.promise
+			expect(queue).toHaveLength(1)
+			queue.forEach((entry) => entry.cancel())
+		} finally {
+			directorySettled.resolve()
+			await batch
+		}
+
+		expect(upload).not.toHaveBeenCalled()
+		expect(entries).toEqual(expect.arrayContaining([
+			expect.objectContaining({ path: 'folder/first.txt', status: 'cancelled' }),
+			expect.objectContaining({ path: 'second.txt', status: 'cancelled' }),
+		]))
+		expect(queue).toHaveLength(0)
 	})
 })

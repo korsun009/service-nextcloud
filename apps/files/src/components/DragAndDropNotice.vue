@@ -37,7 +37,7 @@ import { UploadStatus } from '@nextcloud/upload'
 import debounce from 'debounce'
 import { defineComponent } from 'vue'
 import TrayArrowDownIcon from 'vue-material-design-icons/TrayArrowDown.vue'
-import { dataTransferToFileTree, onDropExternalFiles } from '../services/DropService.ts'
+import { onDropExternalFiles, readDroppedFiles } from '../services/DropService.ts'
 import { useActiveStore } from '../store/active.ts'
 import { logger } from '../utils/logger.ts'
 
@@ -170,14 +170,19 @@ export default defineComponent({
 
 			// Caching the selection
 			const items: DataTransferItem[] = Array.from(event.dataTransfer?.items || [])
+			const view = this.activeStore.activeView
+			const target = this.currentFolder
 
 			// We need to process the dataTransfer ASAP before the
 			// browser clears it. This is why we cache the items too.
-			const fileTree = await dataTransferToFileTree(items)
+			const fileTree = await readDroppedFiles(items)
+			if (!fileTree) {
+				return
+			}
 
 			// We might not have the target directory fetched yet
 			const controller = new AbortController()
-			const contents = await this.activeStore.activeView?.getContents(this.currentFolder.path, { signal: controller.signal })
+			const contents = await view?.getContents(target.path, { signal: controller.signal })
 			const folder = contents?.folder
 			if (!folder) {
 				showError(this.t('files', 'Target folder does not exist any more'))
@@ -202,7 +207,7 @@ export default defineComponent({
 				// Only use the last ID if it's in the current folder
 				&& upload.source.replace(folder.source, '').split('/').length === 2)
 
-			if (lastUpload !== undefined) {
+			if (lastUpload !== undefined && this.activeStore.activeFolder.source === target.source && this.activeStore.activeView === view) {
 				const fileid = String(lastUpload.response!.headers['oc-fileid']).split(/(oc|nc)/, 2)[0]!
 				logger.debug('Scrolling to last upload in current folder', { lastUpload })
 				this.$router.push({

@@ -385,9 +385,10 @@ export default defineComponent({
 		 */
 		getContent() {
 			const view = this.currentView!
+			const basePath = this.currentFolder?.path ?? ''
 			return async (path?: string) => {
 				// as the path is allowed to be undefined we need to normalize the path ('//' to '/')
-				const normalizedPath = normalize(`${this.currentFolder?.path ?? ''}/${path ?? ''}`)
+				const normalizedPath = normalize(`${basePath}/${path ?? ''}`)
 				// Try cache first
 				const nodes = this.filesStore.getNodesByPath(view.id, normalizedPath)
 				if (nodes.length > 0) {

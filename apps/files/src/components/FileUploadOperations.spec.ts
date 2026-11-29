@@ -89,3 +89,21 @@ test('shows bytes while transferring and omits a percentage or cancel action whi
 		wrapper.destroy()
 	}
 })
+
+test('cancels a separate preparation while another upload is assembling', async () => {
+	const { wrapper, uploader } = mountOperations()
+	const file = new File(['test'], 'photo.jpg')
+	const assembly = new Upload('http://nextcloud.local/remote.php/dav/files/user/photo.jpg', false, file.size, file)
+	assembly.status = UploadStatus.ASSEMBLING
+	const preparation = new Upload('http://nextcloud.local/remote.php/dav/files/user', false, 0, new File([], '', { type: 'httpd/unix-directory' }))
+	uploader.queue.push(assembly, preparation)
+
+	try {
+		await wrapper.get('[data-cy-files-upload-operations]').trigger('click')
+		await wrapper.get('[data-cy-files-upload-cancel-preparation]').trigger('click')
+		expect(preparation.signal.aborted).toBe(true)
+		expect(assembly.signal.aborted).toBe(false)
+	} finally {
+		wrapper.destroy()
+	}
+})

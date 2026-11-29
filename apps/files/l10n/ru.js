@@ -480,6 +480,7 @@ OC.L10N.register(
     "Close file operations" : "Закрыть операции с файлами",
     "Uploads from this tab" : "Загрузки из этой вкладки",
     "Preparing uploads" : "Подготовка загрузок",
+    "Cancel upload preparation" : "Отменить подготовку загрузки",
     "No uploads yet" : "Загрузок пока нет",
     "Active uploads" : "Текущие загрузки",
     "Cancel upload of {file}" : "Отменить загрузку «{file}»",

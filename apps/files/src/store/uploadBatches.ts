@@ -1,0 +1,98 @@
+/**
+ * SPDX-FileCopyrightText: 2026 Nextcloud GmbH and Nextcloud contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+import type { UploadBatchEntry } from '@nextcloud/upload'
+
+import { computed, ref, shallowRef, triggerRef } from 'vue'
+
+const observers = new WeakMap<EventTarget, ReturnType<typeof observeBatches>>()
+const completedBatchLimit = 10
+
+/**
+ * Keep upload trees available for both Files modes, including when the queue is idle.
+ *
+ * @param eta The uploader's event target
+ */
+export function observeUploadBatches(eta: EventTarget) {
+	const observer = observers.get(eta) ?? observeBatches(eta)
+	observers.set(eta, observer)
+	return observer
+}
+
+/**
+ * @param eta The uploader's event target
+ * @param destination DAV folder where the batch will write
+ */
+export function createUploadBatch(eta: EventTarget, destination: string) {
+	const batchId = crypto.randomUUID?.()
+		?? Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('')
+	return {
+		entry(detail: Omit<UploadBatchEntry, 'batchId' | 'destination'>) {
+			eta.dispatchEvent(new CustomEvent('upload-batch-entry', { detail: { ...detail, batchId, destination } }))
+		},
+		complete() {
+			eta.dispatchEvent(new CustomEvent('upload-batch-complete', { detail: { batchId } }))
+		},
+	}
+}
+
+/**
+ * @param eta The uploader's event target
+ */
+function observeBatches(eta: EventTarget) {
+	const batches = shallowRef<ReturnType<typeof createBatch>[]>([])
+	const byId = new Map<string, ReturnType<typeof createBatch>>()
+	const completedIds: string[] = []
+
+	eta.addEventListener('upload-batch-entry', (event) => {
+		const entry = (event as CustomEvent<UploadBatchEntry>).detail
+		let batch = byId.get(entry.batchId)
+		if (!batch) {
+			batch = createBatch(entry.batchId, entry.destination)
+			byId.set(entry.batchId, batch)
+			batches.value = [batch, ...batches.value]
+		}
+		if (!batch.completed.value) {
+			batch.record(entry)
+		}
+	})
+
+	eta.addEventListener('upload-batch-complete', (event) => {
+		const { batchId } = (event as CustomEvent<{ batchId: string }>).detail
+		const batch = byId.get(batchId)
+		if (!batch || batch.completed.value) {
+			return
+		}
+
+		batch.completed.value = true
+		completedIds.push(batchId)
+		if (completedIds.length > completedBatchLimit) {
+			const oldest = completedIds.shift()!
+			byId.delete(oldest)
+			batches.value = batches.value.filter(({ id }) => id !== oldest)
+		}
+	})
+
+	return { batches }
+}
+
+/**
+ * @param id Identifier shared by all entries in one upload
+ * @param destination DAV folder where the batch writes
+ */
+function createBatch(id: string, destination?: string) {
+	const records = shallowRef(new Map<string, UploadBatchEntry>())
+
+	return {
+		id,
+		destination,
+		completed: ref(false),
+		entries: computed(() => Array.from(records.value.values())),
+		record(entry: UploadBatchEntry) {
+			records.value.set(entry.path, entry)
+			triggerRef(records)
+		},
+	}
+}

@@ -16,7 +16,7 @@ import { vOnClickOutside } from '@vueuse/components'
 import { extname } from 'path'
 import Vue, { computed, defineComponent } from 'vue'
 import { action as sidebarAction } from '../actions/sidebarAction.ts'
-import { dataTransferToFileTree, onDropExternalFiles, onDropInternalFiles } from '../services/DropService.ts'
+import { onDropExternalFiles, onDropInternalFiles, readDroppedFiles } from '../services/DropService.ts'
 import { getDragAndDropPreview } from '../utils/dragUtils.ts'
 import { filesPreviewStateKey, rememberOpenedFile } from '../utils/fileUtils.ts'
 import { hashCode } from '../utils/hashUtils.ts'
@@ -589,13 +589,19 @@ export default defineComponent({
 			const items = Array.from(event.dataTransfer?.items || [])
 
 			if (selection.length === 0 && items.some((item) => item.kind === 'file')) {
+				const target = this.source
+				const view = this.activeView
 				// Snapshot DataTransfer items immediately so Blink clears data.items
 				// after the first async yield. Then convert FileSystemEntry to File
 				// inside dataTransferToFileTree (duck-typed via entry.isFile) rather
 				// than deferring to @nextcloud/upload's batchUpload, whose
 				// instanceof-based conversion silently no-ops on some Chromium builds.
 				// See https://github.com/nextcloud/server/issues/60139
-				const fileTree = await dataTransferToFileTree(items)
+				const fileTree = await readDroppedFiles(items)
+				if (!fileTree) {
+					this.dragover = false
+					return
+				}
 
 				// canDrop already gates this branch on FileType.Folder, but the
 				// type system can't see that — narrow defensively so a future
@@ -603,20 +609,20 @@ export default defineComponent({
 				// Use the `type` field rather than `instanceof Folder`: apps
 				// bundle their own copy of @nextcloud/files, so a Folder from
 				// an app would not be `instanceof` the server's Folder class.
-				if (this.source.type !== FileType.Folder) {
-					logger.error('onDrop: external drop target is not a Folder', { source: this.source })
+				if (target.type !== FileType.Folder) {
+					logger.error('onDrop: external drop target is not a Folder', { source: target })
 					this.dragover = false
 					return
 				}
 
 				// Fetch destination contents for conflict resolution
-				const cachedContents = this.filesStore.getNodesByPath(this.activeView.id, this.source.path)
+				const cachedContents = this.filesStore.getNodesByPath(view.id, target.path)
 				const contents = cachedContents.length === 0
-					? (await this.activeView!.getContents(this.source.path)).contents
+					? (await view.getContents(target.path)).contents
 					: cachedContents
 
-				logger.debug('Start uploading dropped files', { target: this.source.path, fileTree })
-				await onDropExternalFiles(fileTree, this.source as Folder, contents)
+				logger.debug('Start uploading dropped files', { target: target.path, fileTree })
+				await onDropExternalFiles(fileTree, target as Folder, contents)
 				this.dragover = false
 				return
 			}

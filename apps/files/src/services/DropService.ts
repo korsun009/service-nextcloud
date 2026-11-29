@@ -4,28 +4,28 @@
  */
 
 import type { IFolder, INode } from '@nextcloud/files'
-import type { Upload } from '@nextcloud/upload'
-import type { RootDirectory } from './DropServiceUtils.ts'
+import type { UploadBatchEntry, Uploader } from '@nextcloud/upload'
+import type { RootDirectory, UnreadableUploadEntry } from './DropServiceUtils.ts'
 
 import { showError, showInfo, showSuccess, showWarning } from '@nextcloud/dialogs'
 import { t } from '@nextcloud/l10n'
 import { join } from '@nextcloud/paths'
-import { getUploader, hasConflict } from '@nextcloud/upload'
+import { getUploader, hasConflict, Upload, UploadStatus } from '@nextcloud/upload'
 import { handleCopyMoveNodesTo, HintException } from '../actions/moveOrCopyAction.ts'
 import { MoveCopyAction } from '../actions/moveOrCopyActionUtils.ts'
+import { createUploadBatch } from '../store/uploadBatches.ts'
 import { logger } from '../utils/logger.ts'
-import { createDirectoryIfNotExists, Directory, renameInvalidDroppedEntries, resolveConflict, traverseTree } from './DropServiceUtils.ts'
+import { createDirectoryIfNotExists, Directory, moveUnreadableEntries, renameInvalidDroppedEntries, resolveConflict, traverseTree } from './DropServiceUtils.ts'
 
 /**
  * This function converts a list of DataTransferItems to a file tree.
  * It uses the Filesystem API if available, otherwise it falls back to the File API.
- * The File API will NOT be available if the browser is not in a secure context (e.g. HTTP).
- * ⚠️ When using this method, you need to use it as fast as possible, as the DataTransferItems
- * will be cleared after the first access to the props of one of the entries.
+ * Capture the DataTransferItems before yielding to the browser.
  *
  * @param items the list of DataTransferItems
+ * @param signal Cancels the enumeration before any upload starts
  */
-export async function dataTransferToFileTree(items: DataTransferItem[]): Promise<RootDirectory> {
+export async function dataTransferToFileTree(items: DataTransferItem[], signal?: AbortSignal): Promise<RootDirectory> {
 	// Check if the browser supports the Filesystem API
 	// We need to cache the entries to prevent Blink engine bug that clears
 	// the list (`data.items`) after first access props of one of the entries
@@ -40,21 +40,26 @@ export async function dataTransferToFileTree(items: DataTransferItem[]): Promise
 			// MDN recommends to try both, as it might be renamed in the future
 			return (item as unknown as { getAsEntry?: () => FileSystemEntry | undefined })?.getAsEntry?.()
 				?? item?.webkitGetAsEntry?.()
-				?? item
-		}) as (FileSystemEntry | DataTransferItem)[]
+				?? { fallbackFile: item.getAsFile(), mimeType: item.type }
+		})
 
 	let warned = false
 	const fileTree = new Directory('root') as RootDirectory
+	const recordUnreadable = (entry: UnreadableUploadEntry) => {
+		(fileTree.unreadableEntries ??= []).push(entry)
+		logger.error('Error while reading dropped entry', entry)
+	}
 
 	// Traverse the file tree
 	for (const entry of entries) {
+		signal?.throwIfAborted()
 		// Handle browser issues if Filesystem API is not available. Fallback to File API
-		if (entry instanceof DataTransferItem) {
+		if ('fallbackFile' in entry) {
 			logger.warn('Could not get FilesystemEntry of item, falling back to file')
 
-			const file = entry.getAsFile()
+			const file = entry.fallbackFile
 			if (file === null) {
-				logger.warn('Could not process DataTransferItem', { type: entry.type, kind: entry.kind })
+				logger.warn('Could not process DataTransferItem', { type: entry.mimeType })
 				showError(t('files', 'One of the dropped files could not be processed'))
 				continue
 			}
@@ -63,7 +68,7 @@ export async function dataTransferToFileTree(items: DataTransferItem[]): Promise
 			// we therefore cannot upload directories recursively.
 			// Note: files with an unknown type are kept on purpose, the server
 			// detects their mime type on upload (content sniffing + extension map).
-			if (file.type === 'httpd/unix-directory' || (!file.type && file.size === 0)) {
+			if (file.type === 'httpd/unix-directory' || entry.mimeType === 'httpd/unix-directory') {
 				if (!warned) {
 					logger.warn('Browser does not support Filesystem API. Directories will not be uploaded')
 					showWarning(t('files', 'Your browser does not support the Filesystem API. Directories will not be uploaded'))
@@ -78,14 +83,53 @@ export async function dataTransferToFileTree(items: DataTransferItem[]): Promise
 
 		// Use Filesystem API
 		try {
-			fileTree.contents.push(await traverseTree(entry))
+			fileTree.contents.push(await traverseTree(entry, recordUnreadable, '', signal))
 		} catch (error) {
-			// Do not throw, as we want to continue with the other files
-			logger.error('Error while traversing file tree', { error })
+			signal?.throwIfAborted()
+			recordUnreadable({
+				path: entry.name,
+				kind: entry.isFile ? 'file' : 'directory',
+				error: String(error),
+			})
 		}
 	}
 
 	return fileTree
+}
+
+/**
+ * Expose drop preparation to the same cancellation control as file transfers.
+ *
+ * @param items Dropped items
+ */
+export async function readDroppedFiles(items: DataTransferItem[]): Promise<RootDirectory | null> {
+	if (!items.some((item) => item.kind === 'file')) {
+		return dataTransferToFileTree(items)
+	}
+	const uploader = getUploader()
+	const marker = enqueueUploadMarker(uploader, uploader.root, UploadStatus.INITIALIZED)
+	try {
+		return await dataTransferToFileTree(items, marker.signal)
+	} catch (error) {
+		if (marker.signal.aborted) {
+			return null
+		}
+		throw error
+	} finally {
+		uploader.finishUploadBatch(marker)
+	}
+}
+
+/**
+ * @param uploader Uploader with the shared cancellation control
+ * @param source Folder associated with the upload
+ * @param status Phase of the batch
+ */
+function enqueueUploadMarker(uploader: Uploader, source: string, status: UploadStatus = UploadStatus.UPLOADING) {
+	const marker = new Upload(source, false, 0, new File([], '', { type: 'httpd/unix-directory' }))
+	marker.status = status
+	uploader.queue.push(marker)
+	return marker
 }
 
 /**
@@ -97,7 +141,11 @@ export async function dataTransferToFileTree(items: DataTransferItem[]): Promise
  */
 export async function onDropExternalFiles(root: RootDirectory, destination: IFolder, contents: INode[]): Promise<Upload[]> {
 	// Ask the user to fix any invalid name before uploading anything
-	if (!await renameInvalidDroppedEntries(root)) {
+	if (!await renameInvalidDroppedEntries(root, '', (source, target) => {
+		if (root.unreadableEntries) {
+			root.unreadableEntries = moveUnreadableEntries(root.unreadableEntries, source, target)
+		}
+	})) {
 		showInfo(t('files', 'Upload cancelled, drop the files again to retry'))
 		return []
 	}
@@ -106,77 +154,148 @@ export async function onDropExternalFiles(root: RootDirectory, destination: IFol
 
 	// Check for conflicts on root elements
 	if (await hasConflict(root.contents, contents)) {
+		const originalNames = root.unreadableEntries?.length
+			? new Map(root.contents.filter((entry) => entry instanceof Directory).map((entry) => [entry, entry.name]))
+			: undefined
 		root.contents = await resolveConflict(root.contents, destination, contents)
-		if (root.contents.length === 0) {
+		if (originalNames) {
+			const kept = new Set(root.contents)
+			root.unreadableEntries = root.unreadableEntries!.flatMap((entry) => {
+				const folder = [...originalNames].find(([, name]) => entry.path === name || entry.path.startsWith(name + '/'))
+				return folder
+					? moveUnreadableEntries([entry], folder[1], kept.has(folder[0]) ? folder[0].name : null)
+					: [entry]
+			})
+		}
+		if (root.contents.length === 0 && !root.unreadableEntries?.length) {
 			// user cancelled the upload
 			return []
 		}
-	} else if (root.contents.length === 0) {
+	} else if (root.contents.length === 0 && !root.unreadableEntries?.length) {
 		logger.info('No files to upload', { root })
 		showInfo(t('files', 'No files to upload'))
 		return []
 	}
 
-	// Let's process the files
-	logger.debug(`Uploading files to ${destination.path}`, { root, contents: root.contents })
-	const queue = [] as Promise<Upload>[]
+	const batch = createUploadBatch(uploader.eta, destination.source)
+	const marker = enqueueUploadMarker(uploader, destination.source)
+
+	const queue: Promise<Upload | null>[] = []
+	const inFlight = new Set<ReturnType<typeof uploader.upload>>()
+	const pending = new Map<string, Omit<UploadBatchEntry, 'batchId' | 'destination'>>()
+	const unreadable = new Set(root.unreadableEntries?.map(({ path }) => path))
 	let hasDirectoryErrors = false
+	marker.signal.addEventListener('abort', () => inFlight.forEach((upload) => upload.cancel()), { once: true })
 
-	const uploadDirectoryContents = async (directory: Directory, path: string) => {
+	const record = (entry: Omit<UploadBatchEntry, 'batchId' | 'destination'>) => {
+		if (entry.status === 'queued') {
+			pending.set(entry.path, entry)
+		} else {
+			pending.delete(entry.path)
+		}
+		batch.entry(entry)
+	}
+
+	const recordTree = (directory: Directory, parent: string, status: 'queued' | 'blocked') => {
 		for (const file of directory.contents) {
-			// This is the relative path to the resource
-			// from the current uploader destination
-			const relativePath = join(path, file.name)
-
-			// If the file is a directory, we need to create it first
-			// then browse its tree and upload its contents.
-			if (file instanceof Directory) {
-				try {
-					logger.debug('Processing directory', { relativePath, destination })
-					await createDirectoryIfNotExists(relativePath, destination)
-					await uploadDirectoryContents(file, relativePath)
-				} catch (error) {
-					hasDirectoryErrors = true
-					showError(t('files', 'Unable to create the directory {directory}', { directory: file.name }))
-					logger.error('Unable to create the directory', { error, relativePath, directory: file })
-				}
-				continue
+			const path = join(parent, file.name)
+			const kind = file instanceof Directory ? 'directory' : 'file'
+			if (!unreadable.has(path)) {
+				record({ path, kind, status, size: kind === 'directory' ? 0 : file.size })
 			}
-
-			// If we've reached a file, we can upload it
-			logger.debug('Uploading file to ' + join(destination.path, relativePath), { file })
-
-			// Overriding the root to avoid changing the current uploader context
-			queue.push(uploader.upload(relativePath, file, destination.source))
+			if (file instanceof Directory) {
+				recordTree(file, path, status)
+			}
 		}
 	}
 
-	// Pause the uploader to prevent it from starting
-	// while we compute the queue
-	uploader.pause()
-
-	// Upload the files. Using '/' as the starting point
-	// as we already adjusted the uploader destination
-	await uploadDirectoryContents(root, '/')
-	uploader.start()
-
-	// Wait for all promises to settle
-	const results = await Promise.allSettled(queue)
-
-	// Check for errors
-	const errors = results.filter((result) => result.status === 'rejected')
-	if (errors.length > 0) {
-		logger.error('Error while uploading files', { errors })
-		showError(t('files', 'Some files could not be uploaded'))
+	const uploadFile = async (file: File, path: string) => {
+		const entry = { path, kind: 'file' as const, size: file.size }
+		const outcome: { status: UploadBatchEntry['status'] } = { status: 'queued' }
+		try {
+			const transfer = uploader.upload('/' + path, file, destination.source, undefined, (progress) => {
+				outcome.status = progress.status
+				record({ ...entry, ...progress })
+			})
+			inFlight.add(transfer)
+			try {
+				const upload = await transfer
+				if (outcome.status !== 'finished') {
+					record({ ...entry, status: 'finished', uploaded: file.size })
+				}
+				return upload
+			} finally {
+				inFlight.delete(transfer)
+			}
+		} catch (error) {
+			if (outcome.status !== 'failed' && outcome.status !== 'cancelled') {
+				record({ ...entry, status: marker.signal.aborted ? 'cancelled' : 'failed', error: String(error) })
+			}
+			if (outcome.status !== 'cancelled' && !marker.signal.aborted) {
+				logger.error('Error while uploading file', { error, path })
+			}
+			return null
+		}
 	}
-	if (errors.length > 0 || hasDirectoryErrors) {
-		return []
+
+	const uploadDirectoryContents = async (directory: Directory, parent: string) => {
+		for (const file of directory.contents) {
+			if (marker.signal.aborted) {
+				return
+			}
+			const path = join(parent, file.name)
+			if (!(file instanceof Directory)) {
+				queue.push(uploadFile(file, path))
+				continue
+			}
+
+			const entry = { path, kind: 'directory' as const, size: 0 }
+			if (!unreadable.has(path)) {
+				record({ ...entry, status: 'uploading' })
+			}
+			try {
+				await createDirectoryIfNotExists('/' + path, destination, marker.signal)
+			} catch (error) {
+				if (marker.signal.aborted) {
+					record({ ...entry, status: 'cancelled' })
+					return
+				}
+				hasDirectoryErrors = true
+				record({ ...entry, status: 'failed', error: String(error) })
+				recordTree(file, path, 'blocked')
+				showError(t('files', 'Unable to create the directory {directory}', { directory: file.name }))
+				logger.error('Unable to create the directory', { error, path })
+				continue
+			}
+			if (!unreadable.has(path)) {
+				record({ ...entry, status: 'finished' })
+			}
+			await uploadDirectoryContents(file, path)
+		}
 	}
 
-	logger.debug('Files uploaded successfully')
-	showSuccess(t('files', 'Files uploaded successfully'))
-
-	return Promise.all(queue)
+	recordTree(root, '', 'queued')
+	for (const entry of root.unreadableEntries ?? []) {
+		record({ ...entry, status: 'failed', size: 0 })
+	}
+	try {
+		await uploadDirectoryContents(root, '')
+		const uploads = await Promise.all(queue)
+		const hasFileErrors = uploads.includes(null) || !!root.unreadableEntries?.length
+		if (hasFileErrors && !marker.signal.aborted) {
+			showError(t('files', 'Some files could not be uploaded'))
+		}
+		if (!hasDirectoryErrors && !hasFileErrors && !marker.signal.aborted) {
+			showSuccess(t('files', 'Files uploaded successfully'))
+		}
+		return marker.signal.aborted ? [] : uploads.filter((upload) => upload !== null)
+	} finally {
+		uploader.finishUploadBatch(marker)
+		for (const entry of pending.values()) {
+			record({ ...entry, status: marker.signal.aborted ? 'cancelled' : 'blocked' })
+		}
+		batch.complete()
+	}
 }
 
 /**

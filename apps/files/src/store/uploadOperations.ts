@@ -55,6 +55,8 @@ function observeQueue(uploader: UploadSource) {
 		.map(snapshot))
 	const isPreparing = computed(() => active.value.length === 0
 		&& state.queue.some((upload) => isDirectory(upload) && isPending(upload)))
+	const reading = computed(() => state.queue.filter((upload) => isDirectory(upload)
+		&& upload.file.name === '' && upload.status === UploadStatus.INITIALIZED))
 	const recent = computed(() => [
 		...state.queue
 			.filter((upload) => upload.status === UploadStatus.CANCELLED
@@ -74,7 +76,11 @@ function observeQueue(uploader: UploadSource) {
 	return {
 		active,
 		isPreparing,
+		isReading: computed(() => reading.value.length > 0),
 		recent,
+		cancelPreparation() {
+			reading.value.forEach((upload) => upload.cancel())
+		},
 		cancel(id: number) {
 			state.queue.find((upload) => ids.get(upload) === id && canCancel(upload))?.cancel()
 		},

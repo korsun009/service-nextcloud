@@ -76,7 +76,7 @@ import NcBreadcrumbs from '@nextcloud/vue/components/NcBreadcrumbs'
 import NcIconSvgWrapper from '@nextcloud/vue/components/NcIconSvgWrapper'
 import { useFileListWidth } from '../composables/useFileListWidth.ts'
 import { useViews } from '../composables/useViews.ts'
-import { dataTransferToFileTree, onDropExternalFiles, onDropInternalFiles } from '../services/DropService.ts'
+import { onDropExternalFiles, onDropInternalFiles, readDroppedFiles } from '../services/DropService.ts'
 import { useActiveStore } from '../store/active.ts'
 import { useDragAndDropStore } from '../store/dragging.ts'
 import { useFilesStore } from '../store/files.ts'
@@ -285,15 +285,19 @@ export default defineComponent({
 
 			// Caching the selection
 			const selection = this.draggingFiles
+			const view = this.activeStore.activeView
 			const items = [...event.dataTransfer?.items || []] as DataTransferItem[]
 
 			// We need to process the dataTransfer ASAP before the
 			// browser clears it. This is why we cache the items too.
-			const fileTree = await dataTransferToFileTree(items)
+			const fileTree = await readDroppedFiles(items)
+			if (!fileTree) {
+				return
+			}
 
 			// We might not have the target directory fetched yet
 			const controller = new AbortController()
-			const contents = await this.activeStore.activeView?.getContents(path, { signal: controller.signal })
+			const contents = await view?.getContents(path, { signal: controller.signal })
 			const folder = contents?.folder
 			if (!folder) {
 				showError(this.t('files', 'Target folder does not exist any more'))
@@ -312,7 +316,7 @@ export default defineComponent({
 			logger.debug('Dropped', { event, folder, selection, fileTree })
 
 			// Check whether we're uploading files
-			if (fileTree.contents.length > 0) {
+			if (fileTree.contents.length > 0 || fileTree.unreadableEntries?.length) {
 				await onDropExternalFiles(fileTree, folder, contents.contents)
 				return
 			}

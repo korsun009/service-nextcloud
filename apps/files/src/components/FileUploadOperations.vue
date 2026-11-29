@@ -45,12 +45,20 @@
 				{{ t('files', 'Uploads from this tab') }}
 			</p>
 
-			<p v-if="isPreparing" role="status">
+			<p v-if="isPreparing || isReading" role="status">
 				{{ t('files', 'Preparing uploads') }}
 			</p>
 			<p v-else-if="!active.length && !recent.length" role="status">
 				{{ t('files', 'No uploads yet') }}
 			</p>
+			<NcButton
+				v-if="isReading"
+				data-cy-files-upload-cancel-preparation
+				:aria-label="t('files', 'Cancel upload preparation')"
+				variant="tertiary"
+				@click="cancelPreparation">
+				{{ t('files', 'Cancel') }}
+			</NcButton>
 
 			<ul v-if="active.length" class="upload-operations__list" :aria-label="t('files', 'Active uploads')">
 				<li v-for="upload in active" :key="upload.id" class="upload-operations__item">
@@ -127,7 +135,7 @@ const statusText: Record<UploadStatus, string> = {
 	[UploadStatus.FAILED]: t('files', 'Upload failed'),
 }
 
-const { active, isPreparing, recent, cancel } = observeUploadOperations(getUploader())
+const { active, isPreparing, isReading, recent, cancel, cancelPreparation } = observeUploadOperations(getUploader())
 const open = ref(false)
 const heading = ref<HTMLHeadingElement>()
 const trigger = ref<InstanceType<typeof NcButton>>()
