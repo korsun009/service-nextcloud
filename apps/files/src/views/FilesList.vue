@@ -4,7 +4,12 @@
 -->
 <template>
 	<NcAppContent :page-heading="pageHeading" data-cy-files-content>
-		<div class="files-list__header" :class="{ 'files-list__header--public': isPublic }">
+		<div
+			class="files-list__header"
+			:class="{
+				'files-list__header--public': isPublic,
+				'files-list__header--operations': showUploadOperations,
+			}">
 			<!-- Uploader -->
 			<component :is="isNarrow ? 'Teleport' : 'div'" :to="isNarrow ? 'body' : undefined" :inert="isFolderNavigating">
 				<UploadPicker
@@ -13,7 +18,10 @@
 					allow-folders
 					:no-label="isNarrow"
 					class="files-list__header-upload-button"
-					:class="{ 'files-list__header-upload-button--narrow': isNarrow }"
+					:class="{
+						'files-list__header-upload-button--narrow': isNarrow,
+						'files-list__header-upload-button--operations': showUploadOperations,
+					}"
 					:content="getContent"
 					:destination="currentFolder"
 					:forbidden-characters="forbiddenCharacters"
@@ -24,7 +32,10 @@
 			</component>
 
 			<!-- Current folder breadcrumbs -->
-			<BreadCrumbs :path="displayedDirectory" @reload="fetchContent" />
+			<BreadCrumbs
+				:path="displayedDirectory"
+				:hide-upload-progress="showUploadOperations"
+				@reload="fetchContent" />
 
 			<!-- Loading indicator -->
 			<NcLoadingIcon
@@ -57,6 +68,8 @@
 
 			<!-- Filters thats can be applied to the file list -->
 			<FileListFilters />
+
+			<FileUploadOperations v-if="showUploadOperations" />
 
 			<!-- Grid view toggle -->
 			<NcButton
@@ -150,6 +163,7 @@
 							v-if="canUpload && !isQuotaExceeded"
 							allow-folders
 							class="files-list__header-upload-button"
+							:class="{ 'files-list__header-upload-button--operations': showUploadOperations }"
 							:content="getContent"
 							:destination="currentFolder"
 							:forbidden-characters="forbiddenCharacters"
@@ -204,6 +218,7 @@ import DragAndDropNotice from '../components/DragAndDropNotice.vue'
 import FileListFilters from '../components/FileListFilter/FileListFilters.vue'
 import FilesListVirtual from '../components/FilesListVirtual.vue'
 import FilesNewContextMenu from '../components/FilesNewContextMenu.vue'
+import FileUploadOperations from '../components/FileUploadOperations.vue'
 import { useEnabledFileListActions } from '../composables/useFileListActions.ts'
 import { useFileListWidth } from '../composables/useFileListWidth.ts'
 import { useRouteParameters } from '../composables/useRouteParameters.ts'
@@ -237,6 +252,7 @@ export default defineComponent({
 		FileListFilters,
 		FilesListVirtual,
 		FilesNewContextMenu,
+		FileUploadOperations,
 		ListViewIcon,
 		NcAppContent,
 		NcActions,
@@ -386,6 +402,10 @@ export default defineComponent({
 
 		userConfig(): UserConfig {
 			return this.userConfigStore.userConfig
+		},
+
+		showUploadOperations(): boolean {
+			return !this.isPublic && this.userConfig.operations_beta
 		},
 
 		pageHeading(): string {
@@ -916,6 +936,10 @@ export default defineComponent({
 			margin-inline: var(--app-navigation-padding, 4px);
 		}
 
+		&--operations {
+			position: relative;
+		}
+
 		>* {
 			// Do not grow or shrink (horizontally)
 			// Only the breadcrumbs shrinks
@@ -932,6 +956,10 @@ export default defineComponent({
 		position: fixed;
 		inset-block-end: calc(1.5 * var(--default-grid-baseline));
 		inset-inline-end: calc(1.5 * var(--default-grid-baseline));
+	}
+
+	&__header-upload-button--operations :deep(.upload-picker__progress) {
+		display: none;
 	}
 
 	&__before {

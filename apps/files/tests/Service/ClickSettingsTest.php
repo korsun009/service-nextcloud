@@ -10,6 +10,7 @@ declare(strict_types=1);
 namespace OCA\Files\Tests\Service;
 
 use OCA\Files\Service\ClickSettings;
+use OCA\Files\Service\OperationDisplaySettings;
 use OCA\Files\Service\UserConfig;
 use OCP\Config\IUserConfig;
 use OCP\IAppConfig;
@@ -45,7 +46,8 @@ class ClickSettingsTest extends TestCase {
 			static fn ($userId, $app, $key, $fallback) => $userId === 'reader'
 				&& $app === 'files' && $key === 'select_on_click' && $personal !== null ? $personal : $fallback,
 		);
-		$userConfig = new UserConfig($config, $session, $clickSettings);
+		$operationDisplaySettings = new OperationDisplaySettings($this->createStub(IAppConfig::class), $this->createStub(IUserConfig::class));
+		$userConfig = new UserConfig($config, $session, $clickSettings, $operationDisplaySettings);
 
 		$result = $userConfig->getConfigs();
 		$this->assertSame($expected, $result['select_on_click']);

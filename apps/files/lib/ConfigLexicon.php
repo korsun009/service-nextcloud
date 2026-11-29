@@ -8,6 +8,7 @@ declare(strict_types=1);
 
 namespace OCA\Files;
 
+use OCA\Files\Service\OperationDisplaySettings;
 use OCP\Config\Lexicon\Entry;
 use OCP\Config\Lexicon\ILexicon;
 use OCP\Config\Lexicon\Strictness;
@@ -79,11 +80,23 @@ class ConfigLexicon implements ILexicon {
 				definition: 'Whether to enable local client integration',
 				lazy: false,
 			),
+			new Entry(
+				OperationDisplaySettings::DEFAULT_KEY,
+				ValueType::BOOL,
+				defaultRaw: false,
+				definition: 'Whether to enable the beta display for file operations by default',
+			),
 		];
 	}
 
 	#[\Override]
 	public function getUserConfigs(): array {
-		return [];
+		return [
+			new Entry(
+				OperationDisplaySettings::PERSONAL_KEY,
+				ValueType::STRING,
+				definition: 'Whether to enable the beta display for file operations (1 or 0)',
+			),
+		];
 	}
 }

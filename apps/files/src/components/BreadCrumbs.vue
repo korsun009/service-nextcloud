@@ -100,6 +100,11 @@ export default defineComponent({
 			type: String,
 			default: '/',
 		},
+
+		hideUploadProgress: {
+			type: Boolean,
+			default: false,
+		},
 	},
 
 	emits: ['reload'],
@@ -189,7 +194,7 @@ export default defineComponent({
 		wrapUploadProgressBar(): boolean {
 			// if an upload is ongoing, and on small screens / mobile, then
 			// show the progress bar for the upload below breadcrumbs
-			return this.isUploadInProgress && this.isNarrow
+			return !this.hideUploadProgress && this.isUploadInProgress && this.isNarrow
 		},
 
 		// used to show the views icon for the first breadcrumb

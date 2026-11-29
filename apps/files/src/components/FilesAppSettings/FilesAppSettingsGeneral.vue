@@ -5,6 +5,7 @@
 
 <script setup lang="ts">
 import { mdiAccountOutline, mdiFolderOutline } from '@mdi/js'
+import { showError } from '@nextcloud/dialogs'
 import { t } from '@nextcloud/l10n'
 import { onMounted, ref } from 'vue'
 import NcAppSettingsSection from '@nextcloud/vue/components/NcAppSettingsSection'
@@ -17,17 +18,38 @@ import { useUserConfigStore } from '../../store/userconfig.ts'
 import { logger } from '../../utils/logger.ts'
 
 const store = useUserConfigStore()
-const loadingClickBehavior = ref(true)
+const loadingInterfaceSettings = ref(true)
+const savingOperationDisplay = ref(false)
 
 onMounted(async () => {
 	try {
-		await store.refreshClickBehavior()
+		await store.refreshInterfaceSettings()
 	} catch (error) {
-		logger.warn('Could not refresh click behavior', { error })
+		logger.warn('Could not refresh Files interface settings', { error })
 	} finally {
-		loadingClickBehavior.value = false
+		loadingInterfaceSettings.value = false
 	}
 })
+
+/**
+ * Save the personal display mode.
+ *
+ * @param mode The selected display mode
+ */
+async function saveOperationDisplay(mode: 'classic' | 'beta') {
+	if (savingOperationDisplay.value) {
+		return
+	}
+
+	savingOperationDisplay.value = true
+	try {
+		await store.update('operations_beta', mode === 'beta')
+	} catch {
+		showError(t('files', 'Could not save the operation display'))
+	} finally {
+		savingOperationDisplay.value = false
+	}
+}
 </script>
 
 <template>
@@ -52,13 +74,34 @@ onMounted(async () => {
 			:model-value="store.userConfig.select_on_click ? 'select' : 'open'"
 			:label="t('files', 'Mouse clicks')"
 			@update:modelValue="store.update('select_on_click', $event === 'select')">
-			<NcRadioGroupButton :disabled="loadingClickBehavior" :label="t('files', 'Single click opens')" value="open" />
-			<NcRadioGroupButton :disabled="loadingClickBehavior" :label="t('files', 'Single click selects')" value="select" />
+			<NcRadioGroupButton :disabled="loadingInterfaceSettings" :label="t('files', 'Single click opens')" value="open" />
+			<NcRadioGroupButton :disabled="loadingInterfaceSettings" :label="t('files', 'Single click selects')" value="select" />
 		</NcRadioGroup>
 		<p class="hint" data-cy-files-click-default>
 			{{ store.userConfig.select_on_click_default
 				? t('files', 'Server default: Single click selects')
 				: t('files', 'Server default: Single click opens') }}
+		</p>
+		<NcRadioGroup
+			:model-value="store.userConfig.operations_beta ? 'beta' : 'classic'"
+			:label="t('files', 'File operation display')"
+			@update:modelValue="saveOperationDisplay">
+			<NcRadioGroupButton
+				:disabled="loadingInterfaceSettings || savingOperationDisplay"
+				:label="t('files', 'Classic operation display')"
+				value="classic" />
+			<NcRadioGroupButton
+				:disabled="loadingInterfaceSettings || savingOperationDisplay"
+				:label="t('files', 'New operation display (beta)')"
+				value="beta" />
+		</NcRadioGroup>
+		<p class="hint">
+			{{ store.userConfig.operations_beta_default
+				? t('files', 'Server default: New operation display (beta)')
+				: t('files', 'Server default: Classic operation display') }}
+		</p>
+		<p class="hint">
+			{{ t('files', 'The beta panel currently covers uploads.') }}
 		</p>
 		<NcRadioGroup
 			v-model="store.userConfig.default_view"

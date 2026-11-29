@@ -39,6 +39,11 @@ class UserConfig {
 			'allowed' => [true, false],
 		],
 		[
+			'key' => OperationDisplaySettings::PERSONAL_KEY,
+			'default' => false,
+			'allowed' => [true, false],
+		],
+		[
 			'key' => ClickSettings::PERSONAL_KEY,
 			'default' => false,
 			'allowed' => [true, false],
@@ -92,6 +97,7 @@ class UserConfig {
 		protected IConfig $config,
 		IUserSession $userSession,
 		private ClickSettings $clickSettings,
+		private OperationDisplaySettings $operationDisplaySettings,
 	) {
 		$this->user = $userSession->getUser();
 	}
@@ -163,11 +169,17 @@ class UserConfig {
 
 		$userId = $this->user->getUID();
 		$clickDefault = $this->clickSettings->getDefault();
-		$userConfigs = [ClickSettings::DEFAULT_KEY => $clickDefault];
+		$operationDisplayDefault = $this->operationDisplaySettings->getDefault();
+		$userConfigs = [
+			ClickSettings::DEFAULT_KEY => $clickDefault,
+			OperationDisplaySettings::DEFAULT_KEY => $operationDisplayDefault,
+		];
+		$serverDefaults = [
+			ClickSettings::PERSONAL_KEY => $clickDefault,
+			OperationDisplaySettings::PERSONAL_KEY => $operationDisplayDefault,
+		];
 		foreach (self::ALLOWED_CONFIGS as ['key' => $key, 'default' => $default]) {
-			if ($key === ClickSettings::PERSONAL_KEY) {
-				$default = $clickDefault;
-			}
+			$default = $serverDefaults[$key] ?? $default;
 			$value = $this->config->getUserValue($userId, Application::APP_ID, $key, $default);
 			$userConfigs[$key] = is_bool($default) && is_string($value) ? $value === '1' : $value;
 		}

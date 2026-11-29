@@ -13,6 +13,7 @@ import { ref } from 'vue'
 import NcCheckboxRadioSwitch from '@nextcloud/vue/components/NcCheckboxRadioSwitch'
 import NcSettingsSection from '@nextcloud/vue/components/NcSettingsSection'
 import SettingsClickBehavior from '../components/Settings/SettingsClickBehavior.vue'
+import SettingsOperationDisplay from '../components/Settings/SettingsOperationDisplay.vue'
 import SettingsSanitizeFilenames from '../components/Settings/SettingsSanitizeFilenames.vue'
 import { logger } from '../utils/logger.ts'
 
@@ -72,6 +73,7 @@ async function toggleWindowsFilenameSupport(enabled: boolean) {
 			<SettingsSanitizeFilenames v-if="hasWindowsSupport" />
 		</NcSettingsSection>
 		<SettingsClickBehavior />
+		<SettingsOperationDisplay />
 	</div>
 </template>
 

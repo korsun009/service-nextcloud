@@ -35,3 +35,19 @@ test('shows the server mode alongside a different personal choice', () => {
 	expect(wrapper.text()).toContain('Server default: Single click opens')
 	expect(wrapper.find<HTMLInputElement>('input[type="radio"][value="select"]').element.checked).toBe(true)
 })
+
+test('shows the operation server default and only updates the personal view', async () => {
+	const pinia = createTestingPinia({ createSpy: vi.fn })
+	const store = useUserConfigStore(pinia)
+	store.userConfig.operations_beta = false
+	store.userConfig.operations_beta_default = true
+
+	const wrapper = mount(FilesAppSettingsGeneral, { pinia })
+	await new Promise<void>((resolve) => setImmediate(resolve))
+
+	expect(wrapper.text()).toContain('Server default: New operation display (beta)')
+	expect(wrapper.find<HTMLInputElement>('input[value="classic"]').element.checked).toBe(true)
+	await wrapper.find('input[value="beta"]').trigger('input')
+	expect(store.update).toHaveBeenCalledExactlyOnceWith('operations_beta', true)
+	wrapper.destroy()
+})
