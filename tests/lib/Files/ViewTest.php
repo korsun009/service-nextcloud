@@ -595,6 +595,53 @@ class ViewTest extends \Test\TestCase {
 		$this->assertFalse($rootView->file_exists('substorage/bar.txt'));
 	}
 
+	public static function guardedMutationProvider(): array {
+		return [
+			'move' => ['rename', 'move', 'foo.txt', 'target.txt', ILockingProvider::LOCK_EXCLUSIVE],
+			'copy' => ['copy', 'copy', 'foo.txt', 'target.txt', ILockingProvider::LOCK_SHARED],
+			'delete file' => ['unlink', 'delete', 'foo.txt', null, ILockingProvider::LOCK_EXCLUSIVE],
+			'delete folder' => ['rmdir', 'delete', 'folder', null, ILockingProvider::LOCK_EXCLUSIVE],
+		];
+	}
+
+	#[\PHPUnit\Framework\Attributes\DataProvider('guardedMutationProvider')]
+	public function testMutationGuardRunsWithNativeLocksAndIsRestoredAfterRejection(string $method, string $operation, string $source, ?string $destination, int $sourceLock): void {
+		$storage = $this->getTestStorage();
+		$root = '/' . self::$user . '/files';
+		Filesystem::mount($storage, [], $root);
+		$view = new View($root);
+		$locking = Server::get(ILockingProvider::class);
+		$arguments = $destination === null ? [$source] : [$source, $destination];
+		$rejection = new \RuntimeException('The mutation was rejected by its precondition');
+
+		try {
+			View::withMutationGuard(
+				function (string $actual, array $paths) use ($root, $source, $destination, $operation, $locking, $sourceLock, $rejection): never {
+					self::assertSame($operation, $actual);
+					[$sourceStorage, $sourceInternal] = $paths[$root . '/' . $source];
+					self::assertSame($source, $sourceInternal);
+					self::assertTrue($locking->isLocked('files/' . md5($sourceStorage->getId() . '::' . $sourceInternal), $sourceLock));
+					if ($destination !== null) {
+						[$targetStorage, $targetInternal] = $paths[$root . '/' . $destination];
+						self::assertSame($destination, $targetInternal);
+						self::assertTrue($locking->isLocked('files/' . md5($targetStorage->getId() . '::' . $targetInternal), ILockingProvider::LOCK_EXCLUSIVE));
+					}
+					throw $rejection;
+				},
+				static fn () => $view->$method(...$arguments),
+			);
+			self::fail('The scoped guard did not reject the mutation');
+		} catch (\RuntimeException $actual) {
+			self::assertSame($rejection, $actual);
+		}
+
+		self::assertTrue($storage->file_exists($source));
+		if ($destination !== null) {
+			self::assertFalse($storage->file_exists($destination));
+		}
+		self::assertTrue($view->$method(...$arguments));
+	}
+
 	public static function rmdirOrUnlinkDataProvider(): array {
 		return [['rmdir'], ['unlink']];
 	}
