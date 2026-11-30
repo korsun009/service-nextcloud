@@ -104,6 +104,17 @@ class PublicFileOperationShare {
 				$entry['destinationParentId'] = $parent->getId();
 			}
 			$this->checkNodePermissions($operation, $entry, $source, $parent);
+			$identity = \OCP\Server::get(FileOperationIdentity::class);
+			$sourceIdentity = $identity->forNode($source);
+			if ($sourceIdentity !== null) {
+				$entry['reservations'] = [$sourceIdentity];
+			}
+			if (isset($entry['destination'])) {
+				$targetIdentity = $identity->forDestination($root, rawurldecode($entry['destination']));
+				if ($targetIdentity !== null) {
+					$entry['reservations'][] = $targetIdentity;
+				}
+			}
 		} catch (NotFoundException|NotPermittedException|StorageNotAvailableException $exception) {
 			throw new InvalidArgumentException('Public file operation path is unavailable', 0, $exception);
 		}

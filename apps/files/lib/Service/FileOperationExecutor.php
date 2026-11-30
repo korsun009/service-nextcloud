@@ -28,6 +28,8 @@ use OCP\App\IAppManager;
 use OCP\IAppConfig;
 use OCP\Config\IUserConfig;
 use OCP\Encryption\IManager as EncryptionManager;
+use OCP\Files\DavUtil;
+use OCP\Files\Folder;
 use OCP\Files\IRootFolder;
 use OCP\Files\Mount\IMountPoint;
 use OCP\Files\ISetupManager;
@@ -90,7 +92,47 @@ class FileOperationExecutor {
 		if ($externalMounts !== null) {
 			$entry['externalMounts'] = $externalMounts;
 		}
-		$entry['fileId'] ??= $this->findSourceId($owner, $entry['source']);
+		if (str_starts_with($entry['source'], 'files/')) {
+			$root = $this->rootFolder->getUserFolder($uid);
+			$identity = Server::get(FileOperationIdentity::class);
+			$sourcePath = $this->relativeFilePath($entry['source']);
+			try {
+				$node = $root->get($sourcePath);
+				$source = $node->isReadable() ? $identity->forNode($node) : null;
+				if ($source === null || (isset($entry['fileId']) && $entry['fileId'] !== $source['fileId'])) {
+					$entry['admissionError'] = 'source_changed';
+					return $entry;
+				}
+				$entry['fileId'] = $source['fileId'];
+				if (isset($entry['destination'])) {
+					$targetPath = $this->relativeFilePath($entry['destination']);
+					$parentPath = dirname($targetPath);
+					$parent = $parentPath === '.' ? $root : $root->get($parentPath);
+					$rename = $operation === 'move' && dirname($sourcePath) === $parentPath;
+					if (!$parent instanceof Folder
+						|| ($rename ? !DavUtil::canRename($node, $parent) : !$parent->isCreatable())
+						|| ($operation === 'move' && !$rename && !$node->isDeletable())) {
+						$entry['admissionError'] = 'operation_forbidden';
+						return $entry;
+					}
+					$target = $identity->forDestination($root, $targetPath);
+					$entry['reservations'] = $target === null ? [$source] : [$source, $target];
+				} elseif ($operation === 'delete' && !$node->isDeletable()) {
+					$entry['admissionError'] = 'operation_forbidden';
+					return $entry;
+				} else {
+					$entry['reservations'] = [$source];
+				}
+			} catch (NotFoundException|NotPermittedException|StorageNotAvailableException) {
+				$entry['admissionError'] = 'operation_path_unavailable';
+				return $entry;
+			}
+		} else {
+			$entry['fileId'] ??= $this->findSourceId($owner, $entry['source']);
+			if (isset($entry['fileId'])) {
+				$entry['reservations'] = [FileOperationIdentity::forTrash(rawurldecode($entry['source']))];
+			}
+		}
 		if (($entry['overwrite'] ?? false) && !isset($entry['destinationEtag'])) {
 			try {
 				$target = $this->rootFolder->getUserFolder($uid)->get($this->relativeFilePath($entry['destination']));

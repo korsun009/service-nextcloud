@@ -14,6 +14,7 @@ use InvalidArgumentException;
 use OCA\Files\BackgroundJob\FileOperationWakeJob;
 use OCA\Files\Service\FileOperationExecutionSettings;
 use OCA\Files\Service\FileOperationExecutor;
+use OCA\Files\Service\FileOperationIdentity;
 use OCA\Files\Service\FileOperationQueue;
 use OCA\Files\Service\FileOperationRequiresClientSession;
 use OCP\AppFramework\Http;
@@ -24,9 +25,12 @@ use OCP\AppFramework\Http\Attribute\UserRateLimit;
 use OCP\AppFramework\Http\DataResponse;
 use OCP\AppFramework\OCSController;
 use OCP\BackgroundJob\IJobList;
+use OCP\Files\IRootFolder;
 use OCP\IRequest;
+use OCP\IURLGenerator;
 use OCP\IUserSession;
 use OCP\Lockdown\ILockdownManager;
+use OCP\Server;
 use Psr\Log\LoggerInterface;
 use Throwable;
 
@@ -57,7 +61,7 @@ class FileOperationBatchController extends OCSController {
 		if (!$this->lockdown->canAccessFilesystem()) {
 			return new DataResponse(['code' => 'operation_forbidden'], Http::STATUS_FORBIDDEN);
 		}
-		if (preg_match('/\A[a-zA-Z0-9_.:-]{1,64}\z/', $requestId) !== 1
+		if (str_starts_with($requestId, 'dav:') || preg_match('/\A[a-zA-Z0-9_.:-]{1,64}\z/', $requestId) !== 1
 			|| !in_array($operation, ['move', 'copy', 'delete'], true)
 			|| !array_is_list($entries) || $entries === [] || count($entries) > 500) {
 			return new DataResponse(['code' => 'invalid_operation_batch'], Http::STATUS_BAD_REQUEST);
@@ -109,7 +113,9 @@ class FileOperationBatchController extends OCSController {
 		}
 
 		try {
-			$this->jobs->add(FileOperationWakeJob::class, ['id' => $id]);
+			if (($this->queue->get($owner, $id)['status'] ?? null) !== 'completed') {
+				$this->jobs->add(FileOperationWakeJob::class, ['id' => $id]);
+			}
 		} catch (Throwable $error) {
 			// The periodic job can pick up an accepted batch if the wake-up fails.
 			$this->logger->error('Could not notify the file-operation worker', ['batchId' => $id, 'exception' => $error]);
@@ -137,6 +143,59 @@ class FileOperationBatchController extends OCSController {
 			return new DataResponse(['code' => 'operation_forbidden'], Http::STATUS_FORBIDDEN);
 		}
 		return new DataResponse(['batches' => $this->queue->listRecent($owner)]);
+	}
+
+	#[NoAdminRequired]
+	#[OpenAPI(scope: OpenAPI::SCOPE_IGNORE)]
+	#[Route(type: Route::TYPE_API, verb: 'GET', url: '/api/v1/operation-batches/active')]
+	public function active(): DataResponse {
+		$owner = $this->session->getUser()?->getUID();
+		if ($owner === null || !$this->lockdown->canAccessFilesystem()) {
+			return new DataResponse(['code' => 'operation_forbidden'], Http::STATUS_FORBIDDEN);
+		}
+		return new DataResponse(['batches' => $this->queue->listActive($owner)]);
+	}
+
+	#[NoAdminRequired]
+	#[OpenAPI(scope: OpenAPI::SCOPE_IGNORE)]
+	#[Route(type: Route::TYPE_API, verb: 'POST', url: '/api/v1/operation-batches/busy')]
+	#[UserRateLimit(limit: 180, period: 60)]
+	public function busy(array $entries): DataResponse {
+		$owner = $this->session->getUser()?->getUID();
+		if ($owner === null || !$this->lockdown->canAccessFilesystem()) {
+			return new DataResponse(['code' => 'operation_forbidden'], Http::STATUS_FORBIDDEN);
+		}
+		if (!array_is_list($entries) || count($entries) > 100) {
+			return new DataResponse(['code' => 'invalid_operation_batch'], Http::STATUS_BAD_REQUEST);
+		}
+		if ($entries === []) {
+			return new DataResponse(['busy' => []]);
+		}
+		$busy = $this->queue->busy(static function () use ($owner, $entries): array {
+			$root = Server::get(IRootFolder::class)->getUserFolder($owner);
+			$webroot = Server::get(IURLGenerator::class)->getWebroot();
+			$prefix = $webroot . '/remote.php/dav/files/' . rawurlencode($owner) . '/';
+			$identity = Server::get(FileOperationIdentity::class);
+			return $identity->fromSources($root, $prefix, $entries)
+				+ $identity->fromTrashSources($owner, $webroot, $entries);
+		});
+		return new DataResponse(['busy' => $busy]);
+	}
+
+	#[NoAdminRequired]
+	#[OpenAPI(scope: OpenAPI::SCOPE_IGNORE)]
+	#[Route(type: Route::TYPE_API, verb: 'GET', url: '/api/v1/operation-batches/request/{requestId}')]
+	public function showDavRequest(string $requestId): DataResponse {
+		$owner = $this->session->getUser()?->getUID();
+		if ($owner === null || !$this->lockdown->canAccessFilesystem()) {
+			return new DataResponse(['code' => 'operation_forbidden'], Http::STATUS_FORBIDDEN);
+		}
+		$request = preg_match('/\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/i', $requestId) === 1
+			? $this->queue->findRequest($owner, 'dav:' . strtolower($requestId))
+			: null;
+		return $request === null
+			? new DataResponse(['code' => 'operation_batch_not_found'], Http::STATUS_NOT_FOUND)
+			: $this->show($request['id']);
 	}
 
 	#[NoAdminRequired]

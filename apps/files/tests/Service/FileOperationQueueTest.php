@@ -11,6 +11,7 @@ namespace OCA\Files\Tests\Service;
 
 use DomainException;
 use OCA\Files\Listener\CleanupFileOperationsListener;
+use OCA\Files\Service\FileOperationIdentity;
 use OCA\Files\Service\FileOperationQueue;
 use OCP\AppFramework\Utility\ITimeFactory;
 use OCP\DB\QueryBuilder\IQueryBuilder;
@@ -52,6 +53,70 @@ class FileOperationQueueTest extends TestCase {
 			}
 		}
 		parent::tearDown();
+	}
+
+	public function testReservesAliasedSharedItemsAcrossOwnersAndAcceptsFreeEntries(): void {
+		$shared = ['storage' => 401, 'fileId' => 333, 'path' => 'shared/leaf.txt'];
+		$parent = ['storage' => 401, 'fileId' => 332, 'path' => 'shared'];
+		$free = ['storage' => 402, 'fileId' => 334, 'path' => 'shared/leaf.txt'];
+		$this->batchIds[] = $first = $this->queue->enqueue($this->owner, 'first', 'delete', hash('sha256', 'first'), [
+			['source' => 'files/owner/original/leaf.txt', 'reservations' => [$shared]],
+		]);
+		self::assertSame(['alias'], $this->queue->busy(static fn () => ['alias' => $shared, 'unrelated' => $free]));
+		$other = $this->owner . '-other';
+		$this->batchIds[] = $second = $this->queue->enqueue($other, 'second', 'delete', hash('sha256', 'second'), [
+			['source' => 'files/other/renamed-share', 'reservations' => [$parent]],
+			['source' => 'files/other/free/leaf.txt', 'reservations' => [$free]],
+		]);
+		$result = $this->queue->get($other, $second);
+		self::assertSame(['skipped', 'queued'], array_column($result['entries'], 'status'));
+		self::assertSame('file_busy', $result['entries'][0]['error']);
+		self::assertSame([$first], array_column($this->queue->listActive($this->owner), 'id'));
+		$claim = $this->queue->claim($first);
+		$this->queue->claimEntry($first, $claim['claim_token']);
+		self::assertTrue($this->queue->finishEntry($first, $claim['claim_token'], 0, 'succeeded', null));
+		$this->queue->release($first, $claim['claim_token']);
+		self::assertSame([], $this->queue->busy(static fn () => ['alias' => $shared]));
+	}
+
+	public function testPrunesWebHistoryAt24HoursAndKeepsCompactDavResult(): void {
+		$then = $this->now = 1700000000;
+		$this->batchIds[] = $dav = $this->queue->enqueue($this->owner, 'dav:fixture', 'delete', hash('sha256', 'dav'), [
+			['source' => 'files/owner/native.txt', 'admissionError' => 'file_busy'],
+		]);
+		$this->batchIds[] = $web = $this->queue->enqueue($this->owner, 'web', 'delete', hash('sha256', 'web'), [
+			['source' => 'files/owner/web.txt', 'admissionError' => 'file_busy'],
+		]);
+		self::assertSame('', $this->queue->get($this->owner, $dav)['entries'][0]['source']);
+		self::assertSame('file_busy', $this->queue->get($this->owner, $dav)['entries'][0]['error']);
+		self::assertSame([$web], array_column($this->queue->listRecent($this->owner), 'id'));
+		$this->now = $then + 86399;
+		$this->queue->recoverAndPrune();
+		self::assertNotNull($this->queue->get($this->owner, $web));
+		$this->now++;
+		self::assertSame([], $this->queue->listRecent($this->owner));
+		$this->queue->recoverAndPrune();
+		self::assertNull($this->queue->get($this->owner, $web));
+		self::assertNull($this->queue->get($this->owner, $dav));
+	}
+
+	public function testTrashReservationMatchesDescendantsOnlyInOwnersTrash(): void {
+		$source = 'trashbin/' . $this->owner . '/trash/archive%20folder.d1000';
+		$this->batchIds[] = $parent = $this->queue->enqueue($this->owner, 'trash-folder', 'delete', hash('sha256', $source), [[
+			'source' => $source,
+			'reservations' => [FileOperationIdentity::forTrash(rawurldecode($source))],
+		]]);
+		$child = $source . '/child.txt';
+		$visible = '/nc/remote.php/dav/' . $child;
+		$foreign = str_replace($this->owner, $this->owner . '-other', $visible);
+		$identity = new FileOperationIdentity($this->db);
+		self::assertSame([$visible], $this->queue->busy(fn () => $identity->fromTrashSources($this->owner, '/nc', [$visible, $foreign])));
+		$this->batchIds[] = $second = $this->queue->enqueue($this->owner, 'trash-child', 'delete', hash('sha256', $child), [[
+			'source' => $child,
+			'reservations' => [FileOperationIdentity::forTrash(rawurldecode($child))],
+		]]);
+		self::assertSame('file_busy', $this->queue->get($this->owner, $second)['entries'][0]['error']);
+		self::assertSame([$parent], array_column($this->queue->listActive($this->owner), 'id'));
 	}
 
 	public function testPublicBatchesAreScopedToTheirGuestSession(): void {

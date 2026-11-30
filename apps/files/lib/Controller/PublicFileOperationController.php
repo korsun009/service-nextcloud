@@ -13,6 +13,8 @@ use DomainException;
 use InvalidArgumentException;
 use OCA\Files\BackgroundJob\FileOperationWakeJob;
 use OCA\Files\Service\FileOperationExecutionSettings;
+use OCA\Files\Service\FileOperationIdentity;
+use OCA\DAV\Files\Sharing\PublicFileOperationShareView;
 use OCA\Files\Service\FileOperationQueue;
 use OCA\Files\Service\FileOperationRequiresClientSession;
 use OCA\Files\Service\PublicFileOperationExecutor;
@@ -26,8 +28,14 @@ use OCP\AppFramework\Http\DataResponse;
 use OCP\AppFramework\PublicShareController;
 use OCP\Constants;
 use OCP\BackgroundJob\IJobList;
+use OCP\Files\Folder;
+use OCP\Files\NotFoundException;
+use OCP\Files\NotPermittedException;
+use OCP\Files\StorageNotAvailableException;
 use OCP\IRequest;
+use OCP\IURLGenerator;
 use OCP\ISession;
+use OCP\Server;
 use OCP\Share\Exceptions\ShareNotFound;
 use OCP\Share\IManager;
 use OCP\Share\IShare;
@@ -124,7 +132,9 @@ class PublicFileOperationController extends PublicShareController {
 			return new DataResponse(['code' => 'request_id_conflict'], Http::STATUS_CONFLICT);
 		}
 		try {
-			$this->jobs->add(FileOperationWakeJob::class, ['id' => $id]);
+			if (($this->queue->get($owner, $id, true)['status'] ?? null) !== 'completed') {
+				$this->jobs->add(FileOperationWakeJob::class, ['id' => $id]);
+			}
 		} catch (Throwable $error) {
 			$this->logger->error('Could not notify the public file-operation worker', ['batchId' => $id, 'exception' => $error]);
 		}
@@ -141,6 +151,40 @@ class PublicFileOperationController extends PublicShareController {
 		return $batch === null
 			? new DataResponse(['code' => 'operation_batch_not_found'], Http::STATUS_NOT_FOUND)
 			: new DataResponse($this->statusOnly($batch));
+	}
+
+	#[PublicPage]
+	#[UseSession]
+	#[AnonRateLimit(limit: 180, period: 60)]
+	#[UserRateLimit(limit: 180, period: 60)]
+	#[Route(type: Route::TYPE_FRONTPAGE, verb: 'POST', url: '/public-operation-busy/{token}')]
+	public function busy(string $token, array $entries): DataResponse {
+		if (!array_is_list($entries) || count($entries) > 100) {
+			return new DataResponse(['code' => 'invalid_operation_batch'], Http::STATUS_BAD_REQUEST);
+		}
+		if ($entries === []) {
+			return new DataResponse(['busy' => []]);
+		}
+		try {
+			$busy = $this->queue->busy(function () use ($token, $entries): array {
+				$root = Server::get(PublicFileOperationShareView::class)->getRoot($this->share);
+				$prefix = Server::get(IURLGenerator::class)->getWebroot() . '/public.php/dav/files/' . rawurlencode($token);
+				$identity = Server::get(FileOperationIdentity::class);
+				$identities = $root instanceof Folder ? $identity->fromSources($root, $prefix . '/', $entries) : [];
+				if ($root->isReadable() && ($rootIdentity = $identity->forNode($root)) !== null) {
+					foreach ($entries as $entry) {
+						if (is_string($entry) && strlen($entry) <= 8192
+							&& rtrim((string)parse_url($entry, PHP_URL_PATH), '/') === $prefix) {
+							$identities[$entry] = $rootIdentity;
+						}
+					}
+				}
+				return $identities;
+			});
+			return new DataResponse(['busy' => $busy]);
+		} catch (NotFoundException|NotPermittedException|StorageNotAvailableException) {
+			return new DataResponse(['busy' => []]);
+		}
 	}
 
 	private function accepted(string $owner, string $id): DataResponse {
