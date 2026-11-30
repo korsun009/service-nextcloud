@@ -74,6 +74,7 @@ class FileOperationExecutor {
 		private readonly IRequestId $requestId,
 		private readonly IConfig $config,
 		private readonly LoggerInterface $logger,
+		private readonly FileOperationIdentity $identity,
 	) {
 	}
 
@@ -94,11 +95,10 @@ class FileOperationExecutor {
 		}
 		if (str_starts_with($entry['source'], 'files/')) {
 			$root = $this->rootFolder->getUserFolder($uid);
-			$identity = Server::get(FileOperationIdentity::class);
 			$sourcePath = $this->relativeFilePath($entry['source']);
 			try {
 				$node = $root->get($sourcePath);
-				$source = $node->isReadable() ? $identity->forNode($node) : null;
+				$source = $node->isReadable() ? $this->identity->forNode($node) : null;
 				if ($source === null || (isset($entry['fileId']) && $entry['fileId'] !== $source['fileId'])) {
 					$entry['admissionError'] = 'source_changed';
 					return $entry;
@@ -115,7 +115,7 @@ class FileOperationExecutor {
 						$entry['admissionError'] = 'operation_forbidden';
 						return $entry;
 					}
-					$target = $identity->forDestination($root, $targetPath);
+					$target = $this->identity->forDestination($root, $targetPath);
 					$entry['reservations'] = $target === null ? [$source] : [$source, $target];
 				} elseif ($operation === 'delete' && !$node->isDeletable()) {
 					$entry['admissionError'] = 'operation_forbidden';

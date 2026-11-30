@@ -67,7 +67,7 @@ class FileOperationTrashController extends OCSController {
 		if (!$user->isEnabled() || !$this->lockdown->canAccessFilesystem()) {
 			return new DataResponse(['code' => 'operation_forbidden'], Http::STATUS_FORBIDDEN);
 		}
-		if (preg_match('/\A[a-zA-Z0-9_.:-]{1,64}\z/', $requestId) !== 1) {
+		if (str_starts_with($requestId, 'dav:') || preg_match('/\A[a-zA-Z0-9_.:-]{1,64}\z/', $requestId) !== 1) {
 			return new DataResponse(['code' => 'invalid_operation_batch'], Http::STATUS_BAD_REQUEST);
 		}
 

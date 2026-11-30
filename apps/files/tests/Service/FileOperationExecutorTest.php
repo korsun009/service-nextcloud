@@ -10,6 +10,7 @@ declare(strict_types=1);
 namespace OCA\Files\Tests\Service;
 
 use OCA\Files\Service\FileOperationExecutor;
+use OCA\Files\Service\FileOperationIdentity;
 use OCA\Files\Service\FileOperationRequiresClientSession;
 use OCA\Files_External\Config\ExternalMountPoint;
 use OCA\Files_External\Lib\Auth\AuthMechanism;
@@ -23,9 +24,11 @@ use OCP\IAppConfig;
 use OCP\Config\IUserConfig;
 use OCP\Encryption\IManager as EncryptionManager;
 use OCP\Files\FileInfo;
+use OCP\Files\Folder;
 use OCP\Files\IRootFolder;
 use OCP\Files\ISetupManager;
 use OCP\Files\Mount\IMountPoint;
+use OCP\Files\Node;
 use OCP\IConfig;
 use OCP\IRequestId;
 use OCP\IUser;
@@ -46,6 +49,22 @@ class FileOperationExecutorTest extends TestCase {
 	protected function setUp(): void {
 		parent::setUp();
 		$this->root = $this->createStub(IRootFolder::class);
+		$folder = $this->createStub(Folder::class);
+		$folder->method('isCreatable')->willReturn(true);
+		$userRoot = $this->createStub(Folder::class);
+		$userRoot->method('isCreatable')->willReturn(true);
+		$userRoot->method('get')->willReturnCallback(function (string $path) use ($folder): Node {
+			if (in_array($path, ['directory', 'remote'], true)) {
+				return $folder;
+			}
+			$file = $this->createStub(Node::class);
+			$file->method('getId')->willReturn($path === 'a file' ? 41 : 42);
+			$file->method('getPath')->willReturn($path);
+			$file->method('isReadable')->willReturn(true);
+			$file->method('isDeletable')->willReturn(true);
+			return $file;
+		});
+		$this->root->method('getUserFolder')->willReturn($userRoot);
 		$this->appConfig = $this->createStub(IAppConfig::class);
 		$this->encryption = $this->createStub(EncryptionManager::class);
 		$session = $this->createStub(IUserSession::class);
@@ -61,6 +80,17 @@ class FileOperationExecutorTest extends TestCase {
 		$lockdown->method('canAccessFilesystem')->willReturn($filesystemAllowed);
 		$config = $this->createStub(IUserConfig::class);
 		$config->method('getValueBool')->willReturn(true);
+		$identity = $this->createStub(FileOperationIdentity::class);
+		$identity->method('forNode')->willReturnCallback(static fn (Node $node): array => [
+			'storage' => 101,
+			'fileId' => $node->getId(),
+			'path' => $node->getPath(),
+		]);
+		$identity->method('forDestination')->willReturnCallback(static fn (Folder $folder, string $path): array => [
+			'storage' => 101,
+			'fileId' => null,
+			'path' => $path,
+		]);
 		return new FileOperationExecutor(
 			$manager,
 			$session,
@@ -74,6 +104,7 @@ class FileOperationExecutorTest extends TestCase {
 			$this->createStub(IRequestId::class),
 			$this->createStub(IConfig::class),
 			$this->createStub(LoggerInterface::class),
+			$identity,
 		);
 	}
 
@@ -202,13 +233,27 @@ class FileOperationExecutorTest extends TestCase {
 			'destination' => 'files/alice/directory/a%20file',
 			'overwrite' => false,
 			'fileId' => 41,
+			'reservations' => [
+				['storage' => 101, 'fileId' => 41, 'path' => 'a file'],
+				['storage' => 101, 'fileId' => null, 'path' => 'directory/a file'],
+			],
 		], $entry);
+	}
+
+	public function testRejectsAReplacedSourceAtAdmission(): void {
+		$entry = $this->executor->validate('alice', 'delete', [
+			'source' => 'files/alice/item',
+			'fileId' => 41,
+		]);
+		self::assertSame('source_changed', $entry['admissionError']);
+		self::assertArrayNotHasKey('reservations', $entry);
 	}
 
 	public function testOnlyTrashEntriesAreAcceptedForPermanentDelete(): void {
 		self::assertSame([
 			'source' => 'trashbin/alice/trash/archive.d1700000000',
 			'fileId' => 42,
+			'reservations' => [FileOperationIdentity::forTrash('trashbin/alice/trash/archive.d1700000000')],
 		], $this->executor->validate('alice', 'delete', [
 			'source' => 'trashbin/alice/trash/archive.d1700000000',
 			'fileId' => 42,
@@ -221,7 +266,10 @@ class FileOperationExecutorTest extends TestCase {
 			'fileId' => 42,
 			'trashRecordId' => 99,
 		];
-		self::assertSame($entry, $this->executor->validate('alice', 'delete', $entry));
+		self::assertSame(
+			$entry + ['reservations' => [FileOperationIdentity::forTrash($entry['source'])]],
+			$this->executor->validate('alice', 'delete', $entry),
+		);
 	}
 
 	public function testSnapshotIdentityRejectsAReplacementWithTheSameDavNameAndFileId(): void {

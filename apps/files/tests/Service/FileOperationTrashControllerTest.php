@@ -90,6 +90,19 @@ class FileOperationTrashControllerTest extends TestCase {
 		self::assertSame(['code' => 'client_mode'], $response->getData());
 	}
 
+	public function testRejectsNativeDavReceiptNamespace(): void {
+		$queue = $this->createMock(FileOperationQueue::class);
+		$queue->expects(self::never())->method('findRequest');
+		$queue->expects(self::never())->method('enqueue');
+		$trash = $this->createMock(ITrashManager::class);
+		$trash->expects(self::never())->method('listTrashRoot');
+
+		$response = $this->controller($queue, $trash)->emptyTrash('dav:67048389-3903-4d66-93a9-2fc2226d5d18');
+
+		self::assertSame(400, $response->getStatus());
+		self::assertSame(['code' => 'invalid_operation_batch'], $response->getData());
+	}
+
 	public function testUnauthenticatedAndFilesystemRestrictedCallsCannotReadOrQueueTrash(): void {
 		$queue = $this->createMock(FileOperationQueue::class);
 		$queue->expects($this->never())->method('findRequest');
