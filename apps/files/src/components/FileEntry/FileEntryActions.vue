@@ -20,6 +20,7 @@
 		<!-- Menu actions -->
 		<NcActions
 			ref="actionsMenu"
+			:disabled="isServerBusy"
 			:boundaries-element="getBoundariesElement"
 			:container="getBoundariesElement"
 			:force-name="true"
@@ -157,6 +158,11 @@ export default defineComponent({
 	mixins: [actionsMixins],
 
 	props: {
+		isServerBusy: {
+			type: Boolean,
+			default: false,
+		},
+
 		opened: {
 			type: Boolean,
 			default: false,
@@ -223,7 +229,7 @@ export default defineComponent({
 
 		// Enabled action that are displayed inline with a custom render function
 		enabledRenderActions() {
-			if (this.gridMode) {
+			if (this.gridMode || this.isServerBusy) {
 				return []
 			}
 			return this.enabledFileActions.filter((action) => typeof action.renderInline === 'function')
@@ -324,6 +330,10 @@ export default defineComponent({
 		},
 
 		async onActionClick(action) {
+			if (this.isServerBusy) {
+				return
+			}
+
 			// If the action is a submenu, we open it
 			if (this.enabledSubmenuActions[action.id]) {
 				this.openedSubmenu = action

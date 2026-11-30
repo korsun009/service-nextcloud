@@ -75,7 +75,7 @@ export const action: IFileAction = {
 		}
 	},
 
-	async execBatch({ nodes, view, trigger }: TriggeredBatchActionContext) {
+	async execBatch({ nodes, view, trigger, onServerAccepted }: TriggeredBatchActionContext) {
 		let confirm = true
 
 		if (shouldAskForConfirmation() || trigger === 'hotkey') {
@@ -89,7 +89,7 @@ export const action: IFileAction = {
 			return nodes.map(() => null)
 		}
 
-		return runDeleteAction(nodes)
+		return runDeleteAction(nodes, onServerAccepted)
 	},
 
 	destructive: true,
@@ -103,8 +103,9 @@ export const action: IFileAction = {
 
 /**
  * @param nodes Files and folders selected for deletion
+ * @param onServerAccepted Release the selection lock once the server has accepted the task
  */
-async function runDeleteAction(nodes: INode[]) {
+async function runDeleteAction(nodes: INode[], onServerAccepted?: () => void) {
 	const selected = new Set<string>()
 	const parents = nodes.filter((node) => node.type === FileType.Folder && (node.permissions & Permission.DELETE) !== 0)
 	const entries = nodes.map((node) => {
@@ -128,7 +129,7 @@ async function runDeleteAction(nodes: INode[]) {
 		}
 	}, async (_entry, index) => {
 		emit('files:node:deleted', nodes[index]!)
-	}, { queue, parallel: true })
+	}, { queue, parallel: true, onServerAccepted })
 
 	return results.map(({ status }) => status === 'skipped' || status === 'cancelled' ? null : status === 'succeeded')
 }

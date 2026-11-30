@@ -78,6 +78,7 @@
 			:opened.sync="openedMenu"
 			:class="`files-list__row-actions-${uniqueId}`"
 			:grid-mode="true"
+			:is-server-busy="isServerBusy"
 			:source="source" />
 	</tr>
 </template>

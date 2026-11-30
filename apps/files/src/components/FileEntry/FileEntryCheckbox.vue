@@ -104,6 +104,9 @@ export default defineComponent({
 		},
 
 		loadingLabel() {
+			if (this.selectionStore.isOperationBusy(this.source.source)) {
+				return t('files', 'The files are locked')
+			}
 			return this.isFile
 				? t('files', 'File is loading')
 				: t('files', 'Folder is loading')
@@ -121,6 +124,9 @@ export default defineComponent({
 
 	methods: {
 		onSelectionChange(selected: boolean, range = this.keyboardStore.shiftKey) {
+			if (this.isLoading) {
+				return
+			}
 			const list = this.$el.closest<HTMLElement>('[data-cy-files-list]')
 			if (list && !list.contains(document.activeElement)) {
 				list.focus({ preventScroll: true })

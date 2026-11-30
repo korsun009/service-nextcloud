@@ -7,6 +7,7 @@ import type { FileOperationBatch } from './fileOperationBatches.ts'
 
 import { getCurrentUser } from '@nextcloud/auth'
 import axios from '@nextcloud/axios'
+import { showError, showWarning } from '@nextcloud/dialogs'
 import { getSharingToken } from '@nextcloud/sharing/public'
 import { beforeEach, expect, test, vi } from 'vitest'
 import { fileOperationEvents, runFileOperationBatch } from './fileOperationBatches.ts'
@@ -14,6 +15,7 @@ import { fileOperationEvents, runFileOperationBatch } from './fileOperationBatch
 vi.mock('@nextcloud/auth', () => ({ getCurrentUser: vi.fn(() => ({ uid: 'test' })) }))
 vi.mock('@nextcloud/sharing/public', () => ({ getSharingToken: vi.fn(() => null) }))
 vi.mock('@nextcloud/axios', () => ({ default: { get: vi.fn(), post: vi.fn() } }))
+vi.mock('@nextcloud/dialogs', () => ({ showError: vi.fn(), showWarning: vi.fn() }))
 vi.mock('@nextcloud/router', () => ({
 	generateUrl: (path: string) => path,
 	generateOcsUrl: (path: string) => '/ocs/v2.php/' + path,
@@ -188,4 +190,63 @@ test('does not issue a mutation if the configured mode cannot be read', async ()
 	expect(results[0]!.status).toBe('failed')
 	expect(axios.post).not.toHaveBeenCalled()
 	expect(direct).not.toHaveBeenCalled()
+})
+
+test('reports admission before the first progress request without replaying a busy item', async () => {
+	vi.mocked(axios.get).mockResolvedValueOnce(ocs({ mode: 'server' }))
+	vi.mocked(axios.post).mockResolvedValue(ocs({
+		id: serverBatchId,
+		entries: [{ ordinal: 0, status: 'queued' }, { ordinal: 1, status: 'skipped', error: 'file_busy' }],
+	}))
+	const onServerAccepted = vi.fn()
+	vi.mocked(axios.get).mockImplementationOnce(async () => {
+		expect(onServerAccepted).toHaveBeenCalledExactlyOnceWith()
+		return ocs({ id: serverBatchId, entries: [
+			{ ordinal: 0, status: 'succeeded' },
+			{ ordinal: 1, status: 'skipped', error: 'file_busy' },
+		] })
+	})
+	const direct = vi.fn()
+	const results = await runFileOperationBatch('delete', [
+		{ source: root + 'free.txt' },
+		{ source: root + 'busy.txt' },
+	], direct, vi.fn(), { onServerAccepted })
+
+	expect(results.map(({ status }) => status)).toEqual(['succeeded', 'skipped'])
+	expect(direct).not.toHaveBeenCalled()
+	expect(showWarning).toHaveBeenCalledOnce()
+	expect(showError).not.toHaveBeenCalled()
+})
+
+test('reports a rejected entry whose source changed before admission', async () => {
+	vi.mocked(axios.get).mockResolvedValue(ocs({ mode: 'server' }))
+	vi.mocked(axios.post).mockResolvedValue(ocs({
+		id: serverBatchId,
+		entries: [{ ordinal: 0, status: 'skipped', error: 'source_changed' }],
+	}))
+	const direct = vi.fn()
+	const result = await runFileOperationBatch('delete', [{ source: root + 'changed.txt' }], direct, vi.fn())
+
+	expect(result[0]).toMatchObject({ status: 'skipped', error: 'source_changed' })
+	expect(direct).not.toHaveBeenCalled()
+	expect(showError).toHaveBeenCalledOnce()
+})
+
+test('retains the action lock while a browser-only part of a batch is executing', async () => {
+	vi.mocked(axios.get).mockResolvedValue(ocs({ mode: 'server' }))
+	vi.mocked(axios.post)
+		.mockRejectedValueOnce({ response: { status: 409, ...ocs({ code: 'requires_client_session', ordinals: [1] }) } })
+		.mockResolvedValueOnce(ocs({ id: serverBatchId, entries: [{ ordinal: 0, status: 'succeeded' }] }))
+	const onServerAccepted = vi.fn()
+	const direct = vi.fn(async () => {
+		await Promise.resolve()
+		expect(onServerAccepted).not.toHaveBeenCalled()
+	})
+
+	await runFileOperationBatch('delete', [
+		{ source: root + 'server.txt' },
+		{ source: root + 'browser.txt' },
+	], direct, vi.fn(), { onServerAccepted })
+
+	expect(onServerAccepted).toHaveBeenCalledExactlyOnceWith()
 })

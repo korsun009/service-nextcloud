@@ -203,6 +203,7 @@ export default defineComponent({
 			return {
 				'aria-label': label,
 				checked: this.isAllSelected,
+				disabled: this.selectableNodes.length === 0,
 				indeterminate: this.isSomeSelected,
 				title: label,
 			}
@@ -212,8 +213,13 @@ export default defineComponent({
 			return this.selectionStore.selected
 		},
 
+		selectableNodes() {
+			return this.nodes.filter((node) => this.selectionStore.isSelectable(node.source))
+		},
+
 		isAllSelected() {
-			return this.selectedNodes.length === this.nodes.length
+			const selected = new Set(this.selectedNodes)
+			return this.selectableNodes.length > 0 && this.selectableNodes.every((node) => selected.has(node.source))
 		},
 
 		isNoneSelected() {
@@ -262,7 +268,7 @@ export default defineComponent({
 				return
 			}
 			if (selected) {
-				const selection = this.nodes.map((node) => node.source).filter(Boolean) as FileSource[]
+				const selection = this.selectableNodes.map((node) => node.source).filter(Boolean) as FileSource[]
 				logger.debug('Added all nodes to selection', { selection })
 				this.selectionStore.setAnchor()
 				this.selectionStore.set(selection)

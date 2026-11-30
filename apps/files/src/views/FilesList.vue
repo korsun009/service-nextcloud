@@ -221,6 +221,7 @@ import FilesNewContextMenu from '../components/FilesNewContextMenu.vue'
 import FileUploadOperations from '../components/FileUploadOperations.vue'
 import { useEnabledFileListActions } from '../composables/useFileListActions.ts'
 import { useFileListWidth } from '../composables/useFileListWidth.ts'
+import { useFileOperationBusy } from '../composables/useFileOperationBusy.ts'
 import { useRouteParameters } from '../composables/useRouteParameters.ts'
 import filesSortingMixin from '../mixins/filesSorting.ts'
 import { useActiveStore } from '../store/active.ts'
@@ -304,6 +305,11 @@ export default defineComponent({
 				.filter(Boolean) as INode[]
 		})
 
+		const fileOperationActivity = useFileOperationBusy(
+			() => `${currentView.value?.id ?? ''}:${currentFolder.value?.source ?? ''}`,
+			() => dirContents.value,
+		)
+
 		const enabledFileListActions = useEnabledFileListActions(
 			currentFolder,
 			dirContents,
@@ -324,6 +330,7 @@ export default defineComponent({
 			dirContents,
 			directory,
 			enabledFileListActions,
+			fileOperationActivity,
 			fileId,
 			isNarrow,
 
@@ -521,6 +528,10 @@ export default defineComponent({
 	},
 
 	watch: {
+		fileOperationActivity() {
+			this.debouncedFetchContent()
+		},
+
 		/**
 		 * Handle rendering the custom empty view
 		 *
@@ -640,7 +651,7 @@ export default defineComponent({
 			const item = this.dirContentsSorted.find((node) => returnFolder
 				? node.type === FileType.Folder && node.basename === returnFolder
 				: node.source === returnFile)
-			if (!item) {
+			if (!item || !this.selectionStore.isSelectable(item.source)) {
 				return
 			}
 

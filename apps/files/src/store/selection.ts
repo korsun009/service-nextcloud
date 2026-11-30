@@ -6,39 +6,83 @@
 import type { Node } from '@nextcloud/files'
 import type { FileSource, SelectionStore } from '../types.ts'
 
+import { NodeStatus } from '@nextcloud/files'
 import { defineStore } from 'pinia'
 import Vue from 'vue'
 import { takeOpenedFile } from '../utils/fileUtils.ts'
+import { useFilesStore } from './files.ts'
 
 export const useSelectionStore = defineStore('selection', {
 	state: () => ({
 		selected: [],
 		lastSelection: [],
 		anchor: null,
-	} as SelectionStore),
+		serverBusy: new Set<FileSource>(),
+		localOperations: new Set<FileSource>(),
+	} as SelectionStore & {
+		serverBusy: ReadonlySet<FileSource>
+		localOperations: ReadonlySet<FileSource>
+	}),
+
+	getters: {
+		isOperationBusy: (state) => (source: FileSource) => state.serverBusy.has(source) || state.localOperations.has(source),
+
+		isSelectable(): (source: FileSource) => boolean {
+			return (source) => !this.isOperationBusy(source) && useFilesStore().getNode(source)?.status !== NodeStatus.LOADING
+		},
+	},
 
 	actions: {
+		setServerBusy(sources: ReadonlySet<FileSource>) {
+			this.serverBusy = sources
+			this.remove(sources)
+		},
+
+		remove(sources: ReadonlySet<FileSource>) {
+			const remaining = this.selected.filter((source) => !sources.has(source))
+			if (remaining.length !== this.selected.length) {
+				Vue.set(this, 'selected', remaining)
+			}
+			if (this.anchor !== null && sources.has(this.anchor)) {
+				this.setAnchor()
+			} else if (this.lastSelection.some((source) => sources.has(source))) {
+				Vue.set(this, 'lastSelection', this.lastSelection.filter((source) => !sources.has(source)))
+			}
+		},
+
+		addLocalOperations(sources: FileSource[]) {
+			this.localOperations = new Set([...this.localOperations, ...sources])
+		},
+
+		removeLocalOperations(sources: ReadonlySet<FileSource>) {
+			this.localOperations = new Set([...this.localOperations].filter((source) => !sources.has(source)))
+		},
+
 		/**
 		 * Set the selection of fileIds
 		 *
-		 * @param selection
+		 * @param selection Sources to select
 		 */
 		set(selection = [] as FileSource[]) {
 			takeOpenedFile()
-			Vue.set(this, 'selected', [...new Set(selection)])
+			Vue.set(this, 'selected', [...new Set(selection)].filter((source) => this.isSelectable(source)))
 		},
 
 		/**
 		 * Remember the range anchor by source so it survives a change in sort order.
 		 *
-		 * @param anchor
+		 * @param anchor Source of the anchor for subsequent range selections
 		 */
 		setAnchor(anchor: FileSource | null = null) {
-			Vue.set(this, 'lastSelection', anchor === null ? [] : this.selected)
-			Vue.set(this, 'anchor', anchor)
+			const selectableAnchor = anchor !== null && this.isSelectable(anchor) ? anchor : null
+			Vue.set(this, 'lastSelection', selectableAnchor === null ? [] : this.selected)
+			Vue.set(this, 'anchor', selectableAnchor)
 		},
 
 		selectEntry(nodes: readonly Pick<Node, 'source'>[], source: FileSource, { range = false, additive = false }) {
+			if (!this.isSelectable(source)) {
+				return
+			}
 			if (range && this.anchor !== null) {
 				const anchorIndex = nodes.findIndex((node) => node.source === this.anchor)
 				const index = nodes.findIndex((node) => node.source === source)

@@ -420,7 +420,7 @@ export default defineComponent({
 				})
 				const sources = indexes
 					.map((index) => this.nodes[index]!)
-					.filter((node) => node.status !== NodeStatus.LOADING && node.status !== NodeStatus.FAILED)
+					.filter((node) => this.selectionStore.isSelectable(node.source) && node.status !== NodeStatus.FAILED)
 					.map((node) => node.source)
 				const selected = [...new Set(drag.additive ? [...drag.initialSelection, ...sources] : sources)]
 				if (selected.length !== this.selectionStore.selected.length
@@ -652,7 +652,7 @@ export default defineComponent({
 				return
 			}
 
-			const nodes = this.nodes.filter((node) => node.status !== NodeStatus.LOADING && node.status !== NodeStatus.FAILED)
+			const nodes = this.nodes.filter((node) => this.selectionStore.isSelectable(node.source) && node.status !== NodeStatus.FAILED)
 			if (nodes.length === 0) {
 				return
 			}
@@ -707,7 +707,7 @@ export default defineComponent({
 			const node = focusedRow && selected.length === 0
 				? this.nodes.find((entry) => String(entry.fileid) === focusedRow.getAttribute('data-cy-files-list-row-fileid'))
 				: this.nodes.find((entry) => entry.source === source)
-			if (!node || node.status === NodeStatus.LOADING || node.status === NodeStatus.FAILED) {
+			if (!node || !this.selectionStore.isSelectable(node.source) || node.status === NodeStatus.FAILED) {
 				return
 			}
 

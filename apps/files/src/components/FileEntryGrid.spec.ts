@@ -130,6 +130,69 @@ describe('FileEntryGrid.vue', () => {
 		}
 	})
 
+	test('shows a busy indicator and rejects item selection for a running server operation', async () => {
+		const pinia = createTestingPinia({ createSpy: vi.fn })
+		const wrapper = shallowMount(FileEntryGrid, {
+			propsData: { source, nodes: [source] },
+			router,
+			pinia,
+		})
+		const selection = useSelectionStore(pinia)
+		useUserConfigStore(pinia).userConfig.select_on_click = true
+		const click = new MouseEvent('click', { button: 0, detail: 1 })
+		Object.defineProperty(click, 'pointerType', { value: 'mouse' })
+		try {
+			selection.serverBusy = new Set([source.source])
+			await nextTick()
+			expect(wrapper.classes()).toContain('files-list__row--loading')
+			expect(wrapper.findComponent({ name: 'FileEntryCheckbox' }).props('isLoading')).toBe(true)
+			wrapper.vm.onEntryClick(click)
+			expect(selection.selectEntry).not.toHaveBeenCalled()
+
+			selection.serverBusy = new Set()
+			await nextTick()
+			expect(wrapper.classes()).not.toContain('files-list__row--loading')
+			wrapper.vm.onEntryClick(click)
+			expect(selection.selectEntry).toHaveBeenCalledOnce()
+		} finally {
+			wrapper.destroy()
+		}
+	})
+
+	test('allows read-only navigation into a busy folder in either mouse mode', async () => {
+		const pinia = createTestingPinia({ createSpy: vi.fn })
+		const open = vi.fn()
+		const wrapper = shallowMount(FileEntryGrid, {
+			propsData: { source: nestedFolder, nodes: [nestedFolder] },
+			computed: { defaultFileAction: () => ({ id: 'open-folder', exec: open }) },
+			router,
+			pinia,
+		})
+		const selection = useSelectionStore(pinia)
+		const config = useUserConfigStore(pinia)
+		const click = new MouseEvent('click', { button: 0, detail: 1 })
+		const doubleClick = new MouseEvent('dblclick', { button: 0, detail: 2 })
+		Object.defineProperty(click, 'pointerType', { value: 'mouse' })
+		Object.defineProperty(doubleClick, 'pointerType', { value: 'mouse' })
+
+		try {
+			selection.serverBusy = new Set([nestedFolder.source])
+			await nextTick()
+			config.userConfig.select_on_click = false
+			wrapper.vm.onEntryClick(click)
+			expect(open).toHaveBeenCalledOnce()
+
+			config.userConfig.select_on_click = true
+			wrapper.vm.onEntryClick(click)
+			expect(selection.selectEntry).not.toHaveBeenCalled()
+			expect(open).toHaveBeenCalledOnce()
+			wrapper.vm.onEntryDoubleClick(doubleClick)
+			expect(open).toHaveBeenCalledTimes(2)
+		} finally {
+			wrapper.destroy()
+		}
+	})
+
 	test('opens the selected grid entry with Enter and leaves multiple selections alone', () => {
 		const pinia = createTestingPinia({ createSpy: vi.fn })
 		const wrapper = shallowMount(FileEntryGrid, {

@@ -56,6 +56,7 @@
 			ref="actions"
 			:class="`files-list__row-actions-${uniqueId}`"
 			:opened.sync="openedMenu"
+			:is-server-busy="isServerBusy"
 			:source="source" />
 
 		<!-- Mime -->

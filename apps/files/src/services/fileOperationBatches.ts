@@ -8,6 +8,7 @@ import type PQueue from 'p-queue'
 
 import { getCurrentUser } from '@nextcloud/auth'
 import axios from '@nextcloud/axios'
+import { showError, showWarning } from '@nextcloud/dialogs'
 import { t } from '@nextcloud/l10n'
 import { generateOcsUrl, generateRemoteUrl, generateUrl } from '@nextcloud/router'
 import { getSharingToken } from '@nextcloud/sharing/public'
@@ -65,16 +66,24 @@ const serverBatchLimit = 500
 
 /**
  * @param source Encoded node URL
- * @param shareToken Current public folder's token
+ * @param shareToken Current public share's token
+ * @param allowShareRoot Whether the public share root itself is a valid target
  */
-function davResource(source: string, shareToken: string | null) {
+export function davResource(source: string, shareToken: string | null, allowShareRoot = false) {
 	const root = new URL(generateRemoteUrl('dav'), window.location.href)
 	if (shareToken) {
 		root.pathname = root.pathname.replace(/\/remote\.php\/dav\/?$/, '/public.php/dav/files/' + encodeURIComponent(shareToken))
 	}
 	const url = new URL(source, root)
-	const prefix = root.pathname.replace(/\/$/, '') + '/'
-	if (url.origin !== root.origin || !url.pathname.startsWith(prefix) || url.search || url.hash) {
+	const path = root.pathname.replace(/\/$/, '')
+	const prefix = path + '/'
+	if (url.origin !== root.origin || url.search || url.hash) {
+		return
+	}
+	if (shareToken && allowShareRoot && (url.pathname === path || url.pathname === prefix)) {
+		return ''
+	}
+	if (!url.pathname.startsWith(prefix)) {
 		return
 	}
 	const resource = url.pathname.slice(prefix.length)
@@ -126,13 +135,14 @@ function rejectedForBrowserExecution(error: unknown): { code: 'client_mode' | 'r
  * @param scheduling Browser processing queue and whether it can schedule entries independently
  * @param scheduling.queue Shared browser processing queue
  * @param scheduling.parallel Whether to submit multiple browser entries concurrently
+ * @param scheduling.onServerAccepted Release the selection lock after admission and any browser fallback
  */
 export async function runFileOperationBatch(
 	operation: FileOperation,
 	entries: FileOperationEntry[],
 	executeInBrowser: OperationRunner,
 	onSuccess: OperationRunner,
-	scheduling?: { queue: PQueue, parallel?: boolean },
+	scheduling?: { queue?: PQueue, parallel?: boolean, onServerAccepted?: () => void },
 ): Promise<FileOperationResult[]> {
 	const requestId = crypto.randomUUID?.()
 		?? [...crypto.getRandomValues(new Uint8Array(16))].map((byte) => byte.toString(16).padStart(2, '0')).join('')
@@ -147,6 +157,17 @@ export async function runFileOperationBatch(
 	let mode: FileOperationMode | null = null
 	const createdAt = Date.now()
 	const active = entries.flatMap((entry, index) => entry.status === undefined ? [index] : [])
+	const awaitingAdmission = new Set(active)
+	let acceptedByServer = false
+	let releasedSelection = false
+	const settleAdmission = (indexes: number[], accepted = false) => {
+		acceptedByServer ||= accepted
+		indexes.forEach((index) => awaitingAdmission.delete(index))
+		if (acceptedByServer && awaitingAdmission.size === 0 && !releasedSelection) {
+			releasedSelection = true
+			scheduling?.onServerAccepted?.()
+		}
+	}
 	let announced = false
 	const publish = (observedFinished = false) => {
 		announced = true
@@ -179,7 +200,7 @@ export async function runFileOperationBatch(
 			setResult(index, { ...failure, completedAt: Date.now() })
 		}
 	}
-	const scheduleLocal = (index: number) => scheduling ? scheduling.queue.add(() => runLocal(index)) : runLocal(index)
+	const scheduleLocal = (index: number) => scheduling?.queue ? scheduling.queue.add(() => runLocal(index)) : runLocal(index)
 	const runBrowser = async (indexes: number[]) => {
 		for (const index of indexes) {
 			results[index]!.mode = 'client'
@@ -191,6 +212,7 @@ export async function runFileOperationBatch(
 				await scheduleLocal(index)
 			}
 		}
+		settleAdmission(indexes)
 	}
 	const markUnconfirmed = (indexes: number[]) => {
 		for (const index of indexes.filter((index) => pending(results[index]!.status))) {
@@ -221,6 +243,7 @@ export async function runFileOperationBatch(
 			for (const index of indexes) {
 				results[index]!.serverBatchId = serverBatchId
 			}
+			settleAdmission(indexes, true)
 			const refreshed = new Set<number>()
 			let consecutiveErrors = 0
 			while (true) {
@@ -283,6 +306,7 @@ export async function runFileOperationBatch(
 			logger.warn('Could not dispatch or observe a server file operation', { error, operation, batchRequestId })
 			const failure = operationFailure(error)
 			const rejection = failure.statusCode && failure.statusCode >= 400 && failure.statusCode < 500
+			settleAdmission(indexes)
 			if (!accepted && rejection) {
 				for (const index of indexes) {
 					setResult(index, failure)
@@ -345,6 +369,12 @@ export async function runFileOperationBatch(
 		}
 	} finally {
 		publish(true)
+	}
+	if (results.some(({ status, error }) => status === 'skipped' && error === 'file_busy')) {
+		showWarning(t('files', 'The files are locked'))
+	}
+	if (results.some(({ status, error }) => status === 'skipped' && error && error !== 'file_busy')) {
+		showError(t('files', 'File operation failed'))
 	}
 	return results
 }

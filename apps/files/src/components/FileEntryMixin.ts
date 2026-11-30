@@ -70,7 +70,16 @@ export default defineComponent({
 		},
 
 		isLoading() {
-			return this.source.status === NodeStatus.LOADING
+			return this.source.status === NodeStatus.LOADING || this.isServerBusy
+		},
+
+		isServerBusy() {
+			return this.selectionStore.isOperationBusy(this.source.source)
+		},
+
+		canNavigateBusyFolder() {
+			// A child reservation blocks mutations of the folder while it is still readable.
+			return this.isServerBusy && this.source.type === FileType.Folder && this.defaultFileAction?.id === 'open-folder'
 		},
 
 		/**
@@ -135,7 +144,7 @@ export default defineComponent({
 		},
 
 		canDrag(): boolean {
-			if (this.isRenaming) {
+			if (this.isRenaming || this.isServerBusy) {
 				return false
 			}
 
@@ -157,7 +166,7 @@ export default defineComponent({
 		},
 
 		canDrop(): boolean {
-			if (this.source.type !== FileType.Folder) {
+			if (this.source.type !== FileType.Folder || this.isServerBusy) {
 				return false
 			}
 
@@ -307,7 +316,7 @@ export default defineComponent({
 
 	methods: {
 		isOpenKeyTarget(event: KeyboardEvent): boolean {
-			if (this.activeStore.isFolderNavigating || this.isLoading || this.isFailedSource || this.isRenaming
+			if (this.activeStore.isFolderNavigating || (this.isLoading && !this.canNavigateBusyFolder) || this.isFailedSource || this.isRenaming
 				|| event.isComposing || event.defaultPrevented || !isFileNavigationTarget(event.target)) {
 				return false
 			}
@@ -409,12 +418,18 @@ export default defineComponent({
 		},
 
 		onEntryDoubleClick(event: MouseEvent) {
-			if (this.isDesktopEntryClick(event) && !event.shiftKey && !event.ctrlKey && !event.metaKey && !this.isLoading) {
+			if (this.isDesktopEntryClick(event) && !event.shiftKey && !event.ctrlKey && !event.metaKey
+				&& (!this.isLoading || this.canNavigateBusyFolder)) {
 				this.execDefaultAction(event)
 			}
 		},
 
 		execDefaultAction(event: MouseEvent) {
+			if (this.isServerBusy && !this.canNavigateBusyFolder) {
+				event.preventDefault()
+				return
+			}
+
 			// Ignore click if we are renaming
 			if (this.isRenaming) {
 				return
@@ -458,7 +473,7 @@ export default defineComponent({
 
 		openDefaultAction() {
 			const action = this.defaultFileAction
-			if (!action || this.isRenaming || this.isFailedSource || this.isLoading) {
+			if (!action || this.isRenaming || this.isFailedSource || (this.isLoading && !this.canNavigateBusyFolder)) {
 				return
 			}
 			if (!isPublicShare() && this.source.type === FileType.File && action.id !== 'download') {

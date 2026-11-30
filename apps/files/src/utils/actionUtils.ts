@@ -25,7 +25,7 @@ export type ActionTrigger = 'hotkey' | 'menu'
  * The trigger is undefined if the action was executed programmatically.
  */
 export type TriggeredActionContext = ActionContextSingle & { trigger?: ActionTrigger }
-export type TriggeredBatchActionContext = ActionContext & { trigger?: ActionTrigger }
+export type TriggeredBatchActionContext = ActionContext & { trigger?: ActionTrigger, onServerAccepted?: () => void }
 
 /**
  * Execute an action on the selection or current active node
@@ -57,7 +57,7 @@ export async function executeAction(action: IFileAction, trigger?: ActionTrigger
 		: currentNode && !requiresSelection ? [currentNode] : []
 
 	if (nodes.length === 0 || (hasSelection && nodes.length !== selectedSources.length)
-		|| (nodes.length > 1 && !action.execBatch) || nodes.some((node) => node.status === NodeStatus.LOADING)) {
+		|| (nodes.length > 1 && !action.execBatch) || nodes.some((node) => !selectionStore.isSelectable(node.source))) {
 		return
 	}
 

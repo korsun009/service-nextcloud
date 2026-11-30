@@ -6,6 +6,7 @@
 import type { IFilePickerButton } from '@nextcloud/dialogs'
 import type { IFileAction, IFolder, INode } from '@nextcloud/files'
 import type { FileOperationEntry } from '../services/fileOperationBatches.ts'
+import type { TriggeredBatchActionContext } from '../utils/actionUtils.ts'
 import type { MoveCopyResult } from './moveOrCopyActionUtils.ts'
 
 import FolderMoveSvg from '@mdi/svg/svg/folder-move-outline.svg?raw'
@@ -55,14 +56,14 @@ export const action: IFileAction = {
 		return (await this.execBatch!(context))[0] ?? null
 	},
 
-	async execBatch({ nodes, folder }) {
+	async execBatch({ nodes, folder, onServerAccepted }: TriggeredBatchActionContext) {
 		try {
 			const target = await openFilePickerForAction(getActionForNodes(nodes), folder.path, nodes)
 			if (target === false) {
 				return nodes.map(() => null)
 			}
 
-			const result = await handleCopyMoveNodesTo(nodes, target.destination, target.action)
+			const result = await handleCopyMoveNodesTo(nodes, target.destination, target.action, undefined, onServerAccepted)
 			return result
 		} catch (error) {
 			logger.error('Failed to prepare file operation', { nodes, error })
@@ -79,12 +80,14 @@ export const action: IFileAction = {
  * @param destination Picked folder
  * @param method Transfer type
  * @param contents Contents already obtained by the drop handler
+ * @param onServerAccepted Release the selection lock once the server has accepted the task
  */
 export async function handleCopyMoveNodesTo(
 	nodes: INode[],
 	destination: IFolder,
 	method: MoveCopyAction.COPY | MoveCopyAction.MOVE,
 	contents?: INode[],
+	onServerAccepted?: () => void,
 ): Promise<(true | false | null)[]> {
 	if (destination.type !== FileType.Folder) {
 		throw new Error(t('files', 'Destination is not a folder'))
@@ -209,7 +212,7 @@ export async function handleCopyMoveNodesTo(
 				}
 				throw error
 			}
-		}, { queue: getQueue() })
+		}, { queue: getQueue(), onServerAccepted })
 		return result.map(({ status }) => ({
 			succeeded: true,
 			failed: false,
