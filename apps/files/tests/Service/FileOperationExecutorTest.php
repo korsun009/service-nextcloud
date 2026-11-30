@@ -121,7 +121,7 @@ class FileOperationExecutorTest extends TestCase {
 	}
 
 	#[DataProvider('sessionMountProvider')]
-	public function testSessionOnlyStorageFallsBackBeforeQueueing(string $path): void {
+	public function testSessionOnlyStorageFallsBackBeforeQueueing(string $path, string $operation): void {
 		$sessionMount = $this->createStub(IMountPoint::class);
 		$sessionMount->method('getMountType')->willReturn('external-session');
 		$home = $this->createStub(IMountPoint::class);
@@ -129,7 +129,7 @@ class FileOperationExecutorTest extends TestCase {
 		$this->root->method('getMount')->willReturnCallback(fn (string $fullPath) => $fullPath === $path ? $sessionMount : $home);
 
 		$this->expectException(FileOperationRequiresClientSession::class);
-		$this->executor->validate('alice', 'copy', [
+		$this->executor->validate('alice', $operation, [
 			'source' => 'files/alice/source',
 			'destination' => 'files/alice/destination',
 			'fileId' => 42,
@@ -138,13 +138,14 @@ class FileOperationExecutorTest extends TestCase {
 
 	public static function sessionMountProvider(): array {
 		return [
-			'source' => ['/alice/files/source'],
-			'destination' => ['/alice/files/destination'],
+			'copy source' => ['/alice/files/source', 'copy'],
+			'copy destination' => ['/alice/files/destination', 'copy'],
+			'rename' => ['/alice/files/source', 'move'],
 		];
 	}
 
 	#[DataProvider('externalChangeProvider')]
-	public function testCapturesAnExternalDestinationAndRejectsReconfiguration(string $change): void {
+	public function testCapturesAnExternalMountAndRejectsReconfiguration(string $change, string $operation): void {
 		$home = $this->createStub(IMountPoint::class);
 		$home->method('getMountType')->willReturn('home');
 		$remote = $this->createStub(ExternalMountPoint::class);
@@ -173,14 +174,16 @@ class FileOperationExecutorTest extends TestCase {
 		$users = $this->createMock(IUserManager::class);
 		$users->expects(self::once())->method('get')->with('alice')->willReturn($alice);
 		$executor = $this->makeExecutor($users, $session);
-		$entry = $executor->validate('alice', 'copy', [
-			'source' => 'files/alice/item',
-			'destination' => 'files/alice/remote/item',
+		$entry = $executor->validate('alice', $operation, [
+			'source' => $operation === 'move' ? 'files/alice/remote/item' : 'files/alice/item',
+			'destination' => 'files/alice/remote/renamed',
 			'fileId' => 42,
 			'externalMounts' => 'untrusted',
 		]);
 
 		self::assertMatchesRegularExpression('/^[a-f0-9]{64}$/', $entry['externalMounts'] ?? '');
+		self::assertArrayNotHasKey('admissionError', $entry);
+		self::assertCount(2, $entry['reservations']);
 		if ($change === 'storage') {
 			$storageId = 102;
 		} else {
@@ -189,13 +192,15 @@ class FileOperationExecutorTest extends TestCase {
 		self::assertSame([
 			'status' => 'conflict',
 			'error' => 'external_storage_changed',
-		], $executor->execute('alice', 'copy', $entry));
+		], $executor->execute('alice', $operation, $entry));
 	}
 
 	public static function externalChangeProvider(): array {
 		return [
-			'storage identity' => ['storage'],
-			'endpoint outside the storage identity' => ['port'],
+			'copy to mount after storage identity changes' => ['storage', 'copy'],
+			'copy to mount after endpoint changes' => ['port', 'copy'],
+			'rename on mount after storage identity changes' => ['storage', 'move'],
+			'rename on mount after endpoint changes' => ['port', 'move'],
 		];
 	}
 
