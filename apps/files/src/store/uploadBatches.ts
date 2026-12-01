@@ -29,6 +29,7 @@ export function createUploadBatch(eta: EventTarget, destination: string) {
 	const batchId = crypto.randomUUID?.()
 		?? Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('')
 	return {
+		batchId,
 		entry(detail: Omit<UploadBatchEntry, 'batchId' | 'destination'>) {
 			eta.dispatchEvent(new CustomEvent('upload-batch-entry', { detail: { ...detail, batchId, destination } }))
 		},
@@ -87,6 +88,7 @@ function createBatch(id: string, destination?: string) {
 
 	return {
 		id,
+		createdAt: Date.now(),
 		destination,
 		completed: ref(false),
 		entries: computed(() => Array.from(records.value.values())),

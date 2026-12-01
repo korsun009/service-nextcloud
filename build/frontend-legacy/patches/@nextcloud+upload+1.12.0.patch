@@ -269,7 +269,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-SPoS3_zU.mjs b/nod
 +      const batchUpload = new Upload(target, false, 0, rootFolder);
 +      this._uploadQueue.push(batchUpload);
 +      batchUpload.signal.addEventListener("abort", () => abort.abort(new UploadCancelledError()), { once: true });
-+      const batch = { root, abort, publish, publishTree, errors, results };
++      const batch = { batchId, root, abort, publish, publishTree, errors, results };
 +      const run = async () => {
 +        for (const file of filesToUpload) publish(joinUploadPath("", file.webkitRelativePath || file.name), file, "queued");
 +        try {
@@ -458,7 +458,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-SPoS3_zU.mjs b/nod
 -          await uploads.at(-1);
 +        const upload = this.upload(joinUploadPath(folderPath, node.name), node, batch.root, undefined, ({ status, ...progress }) => {
 +          batch.publish(path, node, status, progress);
-+        });
++        }, { batchId: batch.batchId, path });
 +        const cancel = () => upload.cancel();
 +        signal.addEventListener("abort", cancel, { once: true });
 +        try {
@@ -507,7 +507,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-SPoS3_zU.mjs b/nod
     * @param retries number of retries
     */
 -  upload(destination, fileHandle, root, retries = 5) {
-+  upload(destination, fileHandle, root, retries = 5, onProgress) {
++  upload(destination, fileHandle, root, retries = 5, onProgress, batchEntry) {
      root = root || this.root;
      const destinationPath = `${root.replace(/\/$/, "")}/${destination.replace(/^\//, "")}`;
      const { origin } = new URL(destinationPath);
@@ -586,7 +586,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-SPoS3_zU.mjs b/nod
 +        const supportsPublicChunking = getCapabilities().dav?.public_shares_chunking ?? false;
 +        const maxChunkSize = getMaxChunksSize(file.size);
 +        const chunked = (!this._isPublic || supportsPublicChunking) && maxChunkSize > 0 && file.size >= maxChunkSize;
-+        upload = new Upload(destinationPath, chunked, file.size, file);
++        upload = Object.assign(new Upload(destinationPath, chunked, file.size, file), { batchEntry });
 +        this._uploadQueue.push(upload);
 +        upload.signal.addEventListener("abort", () => {
 +          if (phase !== "assembling") abort.abort(new UploadCancelledError());
@@ -1120,7 +1120,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
 +      const batchUpload = new Upload(target, false, 0, rootFolder);
 +      this._uploadQueue.push(batchUpload);
 +      batchUpload.signal.addEventListener("abort", () => abort.abort(new UploadCancelledError()), { once: true });
-+      const batch = { root, abort, publish, publishTree, errors, results };
++      const batch = { batchId, root, abort, publish, publishTree, errors, results };
 +      const run = async () => {
 +        for (const file of filesToUpload) publish(joinUploadPath("", file.webkitRelativePath || file.name), file, "queued");
 +        try {
@@ -1309,7 +1309,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
 -          await uploads.at(-1);
 +        const upload = this.upload(joinUploadPath(folderPath, node.name), node, batch.root, undefined, ({ status, ...progress }) => {
 +          batch.publish(path, node, status, progress);
-+        });
++        }, { batchId: batch.batchId, path });
 +        const cancel = () => upload.cancel();
 +        signal.addEventListener("abort", cancel, { once: true });
 +        try {
@@ -1358,7 +1358,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
     * @param retries number of retries
     */
 -  upload(destination, fileHandle, root, retries = 5) {
-+  upload(destination, fileHandle, root, retries = 5, onProgress) {
++  upload(destination, fileHandle, root, retries = 5, onProgress, batchEntry) {
      root = root || this.root;
      const destinationPath = `${root.replace(/\/$/, "")}/${destination.replace(/^\//, "")}`;
      const { origin } = new URL(destinationPath);
@@ -1437,7 +1437,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
 +        const supportsPublicChunking = capabilities.getCapabilities().dav?.public_shares_chunking ?? false;
 +        const maxChunkSize = getMaxChunksSize(file.size);
 +        const chunked = (!this._isPublic || supportsPublicChunking) && maxChunkSize > 0 && file.size >= maxChunkSize;
-+        upload = new Upload(destinationPath, chunked, file.size, file);
++        upload = Object.assign(new Upload(destinationPath, chunked, file.size, file), { batchEntry });
 +        this._uploadQueue.push(upload);
 +        upload.signal.addEventListener("abort", () => {
 +          if (phase !== "assembling") abort.abort(new UploadCancelledError());
@@ -1735,7 +1735,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/index.d.ts b/node_modules/@next
       * @param retries number of retries
       */
 -    upload(destination: string, fileHandle: File | FileSystemFileEntry, root?: string, retries?: number): default_2<Upload>;
-+    upload(destination: string, fileHandle: File | FileSystemFileEntry, root?: string, retries?: number, onProgress?: (progress: Pick<UploadBatchEntry, 'status' | 'uploaded' | 'error'>) => void): default_2<Upload>;
++    upload(destination: string, fileHandle: File | FileSystemFileEntry, root?: string, retries?: number, onProgress?: (progress: Pick<UploadBatchEntry, 'status' | 'uploaded' | 'error'>) => void, batchEntry?: Pick<UploadBatchEntry, 'batchId' | 'path'>): default_2<Upload>;
      /**
       * Create modification time headers if valid value is available.
       * It can be invalid on Android devices if SD cards with NTFS / FAT are used,

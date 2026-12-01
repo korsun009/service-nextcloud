@@ -67,7 +67,8 @@ test('submits encoded resources and restores original positions when observing s
 	})
 	expect(direct).not.toHaveBeenCalled()
 	expect(refresh).toHaveBeenCalledExactlyOnceWith(last, 2)
-	expect(batches.map(({ mode, observedFinished }) => [mode, observedFinished])).toEqual([['server', false], ['server', true]])
+	expect(batches.map(({ mode, observedFinished }) => [mode, observedFinished])).toEqual([['server', false], ['server', false], ['server', true]])
+	expect(batches[1].entries.map((entry) => entry.serverOrdinal)).toEqual([0, undefined, 1])
 })
 
 test('reads the server mode and preserves client DAV behavior when it says client', async () => {

@@ -54,6 +54,8 @@ test('survives queue reset without retaining a File or duplicating results or su
 	expect(operations.recent.value).toHaveLength(30)
 	expect(operations.recent.value[0]).toStrictEqual({
 		id: 31,
+		batchEntry: undefined,
+		createdAt: expect.any(Number),
 		name: 'photo-30.jpg',
 		status: UploadStatus.FINISHED,
 		uploaded: 4,

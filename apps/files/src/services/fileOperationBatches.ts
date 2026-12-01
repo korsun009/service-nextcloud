@@ -34,6 +34,7 @@ export interface FileOperationResult extends Omit<FileOperationEntry, 'status'> 
 	mode: FileOperationMode | null
 	statusCode?: number
 	serverBatchId?: string
+	serverOrdinal?: number
 	startedAt?: number
 	completedAt?: number
 	updatedAt: number
@@ -57,7 +58,8 @@ interface ServerBatch {
 	entries: ServerEntry[]
 }
 
-const eventTarget = new EventTarget()
+// The Files and Trash apps are separate entry bundles on the same page.
+const eventTarget = window
 export const fileOperationEvents = eventTarget
 
 const pending = (status: FileOperationStatus) => status === 'queued' || status === 'running'
@@ -240,9 +242,11 @@ export async function runFileOperationBatch(
 			let snapshot = batchFromResponse(data)
 			const serverBatchId = snapshot.id
 			accepted = true
-			for (const index of indexes) {
+			for (const [serverOrdinal, index] of indexes.entries()) {
 				results[index]!.serverBatchId = serverBatchId
+				results[index]!.serverOrdinal = serverOrdinal
 			}
+			publish()
 			settleAdmission(indexes, true)
 			const refreshed = new Set<number>()
 			let consecutiveErrors = 0

@@ -13,6 +13,8 @@ type UploadSource = Pick<Uploader, 'queue' | 'addNotifier' | 'eta'>
 interface UploadOperation {
 	id: number
 	name: string
+	batchEntry?: { batchId: string, path: string }
+	createdAt: number
 	status: number
 	uploaded: number
 	size: number
@@ -46,7 +48,7 @@ export function observeUploadOperations(uploader: UploadSource) {
 function observeQueue(uploader: UploadSource) {
 	const state = reactive({ queue: uploader.queue })
 	const history = shallowRef<UploadOperation[]>([])
-	const ids = new WeakMap<Upload, number>()
+	const identities = new WeakMap<Upload, { id: number, createdAt: number }>()
 	const recorded = new WeakSet<Upload>()
 	let nextId = 0
 
@@ -82,7 +84,7 @@ function observeQueue(uploader: UploadSource) {
 			reading.value.forEach((upload) => upload.cancel())
 		},
 		cancel(id: number) {
-			state.queue.find((upload) => ids.get(upload) === id && canCancel(upload))?.cancel()
+			state.queue.find((upload) => identities.get(upload)?.id === id && canCancel(upload))?.cancel()
 		},
 	}
 
@@ -102,14 +104,15 @@ function observeQueue(uploader: UploadSource) {
 	 * @param upload Upload represented in the panel
 	 */
 	function snapshot(upload: Upload): UploadOperation {
-		let id = ids.get(upload)
-		if (id === undefined) {
-			id = ++nextId
-			ids.set(upload, id)
+		let identity = identities.get(upload)
+		if (identity === undefined) {
+			identity = { id: ++nextId, createdAt: upload.startTime || Date.now() }
+			identities.set(upload, identity)
 		}
 		return {
-			id,
+			...identity,
 			name: upload.file.name,
+			batchEntry: (upload as Upload & Pick<UploadOperation, 'batchEntry'>).batchEntry,
 			status: upload.status,
 			uploaded: upload.uploaded,
 			size: upload.size,

@@ -89,7 +89,11 @@ class FileOperationQueueTest extends TestCase {
 		]);
 		self::assertSame('', $this->queue->get($this->owner, $dav)['entries'][0]['source']);
 		self::assertSame('file_busy', $this->queue->get($this->owner, $dav)['entries'][0]['error']);
-		self::assertSame([$web], array_column($this->queue->listRecent($this->owner), 'id'));
+		$summaries = $this->queue->listRecent($this->owner);
+		self::assertSame([$web], array_column($summaries, 'id'));
+		self::assertSame(['skipped' => 1], $summaries[0]['counts']);
+		self::assertSame(['source' => 'files/owner/web.txt'], $summaries[0]['first']);
+		self::assertFalse($summaries[0]['emptyTrash']);
 		$this->now = $then + 86399;
 		$this->queue->recoverAndPrune();
 		self::assertNotNull($this->queue->get($this->owner, $web));

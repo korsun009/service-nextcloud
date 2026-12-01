@@ -2,245 +2,176 @@
   - SPDX-FileCopyrightText: 2026 Nextcloud GmbH and Nextcloud contributors
   - SPDX-License-Identifier: AGPL-3.0-or-later
 -->
-
 <template>
-	<div class="upload-operations">
+	<div ref="root" class="file-activity">
 		<NcButton
 			ref="trigger"
 			data-cy-files-upload-operations
 			:aria-controls="panelId"
 			:aria-expanded="open"
-			:aria-label="title"
-			:title="title"
-			:variant="open ? 'secondary' : 'tertiary'"
+			:aria-label="triggerLabel"
+			:title="triggerLabel"
+			:variant="open || activeCount ? 'secondary' : 'tertiary'"
 			@click="setOpen(!open)">
 			<template #icon>
-				<NcIconSvgWrapper :path="mdiCloudUploadOutline" :size="20" />
-				<span v-if="active.length" class="upload-operations__count" aria-hidden="true">
-					{{ active.length }}
-				</span>
+				<NcIconSvgWrapper :path="mdiFormatListChecks" :size="20" />
 			</template>
+			<span class="file-activity__trigger-label">{{ t('files', 'Operations') }}</span>
+			<span
+				v-if="activeCount || issues"
+				class="file-activity__badge"
+				:class="{ 'file-activity__badge--issue': !activeCount }"
+				aria-hidden="true">{{ activeCount || issues }}</span>
 		</NcButton>
-
 		<aside
 			v-show="open"
 			:id="panelId"
-			:aria-labelledby="headingId"
-			class="upload-operations__panel"
+			:aria-labelledby="panelId + '-title'"
+			class="file-activity__panel"
 			@keydown.esc.stop="setOpen(false)">
-			<div class="upload-operations__heading">
-				<h2 :id="headingId" ref="heading" tabindex="-1">
-					{{ title }}
+			<header>
+				<h2 :id="panelId + '-title'" ref="heading" tabindex="-1">
+					{{ t('files', 'File operations') }}
 				</h2>
-				<NcButton
-					:aria-label="t('files', 'Close file operations')"
-					variant="tertiary"
-					@click="setOpen(false)">
+				<NcButton :aria-label="t('files', 'Close file operations')" variant="tertiary" @click="setOpen(false)">
 					<template #icon>
-						<NcIconSvgWrapper :path="mdiClose" :size="20" />
+						<NcIconSvgWrapper :path="mdiClose" :size="18" />
 					</template>
 				</NcButton>
+			</header>
+			<div class="file-activity__filters" role="group" :aria-label="t('files', 'Filter operations')">
+				<button
+					v-for="tab in filters"
+					:key="tab.id"
+					type="button"
+					:aria-pressed="filter === tab.id"
+					@click="filter = tab.id">
+					{{ tab.label }}
+				</button>
 			</div>
-			<p class="upload-operations__note">
-				{{ t('files', 'Uploads from this tab') }}
-			</p>
-
-			<p v-if="isPreparing || isReading" role="status">
-				{{ t('files', 'Preparing uploads') }}
-			</p>
-			<p v-else-if="!active.length && !recent.length" role="status">
-				{{ t('files', 'No uploads yet') }}
-			</p>
-			<NcButton
-				v-if="isReading"
-				data-cy-files-upload-cancel-preparation
-				:aria-label="t('files', 'Cancel upload preparation')"
-				variant="tertiary"
-				@click="cancelPreparation">
-				{{ t('files', 'Cancel') }}
-			</NcButton>
-
-			<ul v-if="active.length" class="upload-operations__list" :aria-label="t('files', 'Active uploads')">
-				<li v-for="upload in active" :key="upload.id" class="upload-operations__item">
-					<div class="upload-operations__row">
-						<div>
-							<bdi class="upload-operations__name">{{ upload.name }}</bdi>
-							<p class="upload-operations__status">
-								{{ statusText[upload.status] }}
-							</p>
-						</div>
-						<NcButton
-							v-if="upload.canCancel"
-							data-cy-files-upload-cancel
-							:aria-label="t('files', 'Cancel upload of {file}', { file: upload.name })"
-							variant="tertiary"
-							@click="cancel(upload.id)">
-							{{ t('files', 'Cancel') }}
-						</NcButton>
-					</div>
-					<template v-if="upload.status === UploadStatus.UPLOADING && upload.size > 0">
-						<progress
-							:aria-label="t('files', 'Upload progress for {file}', { file: upload.name })"
-							:max="upload.size"
-							:value="upload.uploaded" />
-						<p class="upload-operations__status">
-							{{ t('files', '{sent} of {total}', {
-								sent: formatFileSize(upload.uploaded, true),
-								total: formatFileSize(upload.size, true),
-							}) }}
-						</p>
-					</template>
-				</li>
-			</ul>
-
-			<template v-if="recent.length">
-				<h3 :id="recentHeadingId">
-					{{ t('files', 'Recent uploads') }}
-				</h3>
-				<ul class="upload-operations__list" :aria-labelledby="recentHeadingId">
-					<li v-for="upload in recent" :key="upload.id" class="upload-operations__item">
-						<bdi class="upload-operations__name">{{ upload.name || t('files', 'Upload batch') }}</bdi>
-						<p
-							class="upload-operations__status"
-							:class="{ 'upload-operations__status--failed': upload.status === UploadStatus.FAILED }">
-							{{ statusText[upload.status] }}
-						</p>
-					</li>
+			<div class="file-activity__body">
+				<p v-if="activity.stale.value" role="status">
+					{{ t('files', 'Could not refresh server operations') }}
+					<button type="button" @click="activity.refresh()">
+						{{ t('files', 'Retry') }}
+					</button>
+				</p>
+				<div v-if="(transfers.isPreparing.value || transfers.isReading.value) && filter !== 'issues'" class="file-activity__preparing">
+					<span role="status">{{ t('files', 'Preparing uploads') }}</span>
+					<NcButton
+						v-if="transfers.isReading.value"
+						data-cy-files-upload-cancel-preparation
+						variant="tertiary"
+						:aria-label="t('files', 'Cancel upload preparation')"
+						@click="transfers.cancelPreparation()">
+						{{ t('files', 'Cancel') }}
+					</NcButton>
+				</div>
+				<ul v-if="open && visible.length" class="file-activity__list">
+					<FileActivityRow
+						v-for="card in visible"
+						:key="card.id"
+						:card="card"
+						:failed-load="activity.detailError.value.has(card.id)"
+						@expand="card.serverId && activity.expand(card.serverId, $event)"
+						@cancel="transfers.cancel" />
 				</ul>
-			</template>
+				<p v-else-if="!transfers.isPreparing.value && !transfers.isReading.value" class="file-activity__empty" role="status">
+					{{ emptyText }}
+				</p>
+			</div>
 		</aside>
 	</div>
 </template>
 
 <script setup lang="ts">
-import { mdiClose, mdiCloudUploadOutline } from '@mdi/js'
-import { formatFileSize } from '@nextcloud/files'
+import { mdiClose, mdiFormatListChecks } from '@mdi/js'
 import { t } from '@nextcloud/l10n'
-import { getUploader, UploadStatus } from '@nextcloud/upload'
-import { nextTick, ref } from 'vue'
+import { getUploader } from '@nextcloud/upload'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import NcButton from '@nextcloud/vue/components/NcButton'
 import NcIconSvgWrapper from '@nextcloud/vue/components/NcIconSvgWrapper'
-import { observeUploadOperations } from '../store/uploadOperations.ts'
+import FileActivityRow from './FileActivityRow.vue'
+import { useOperationCards } from '../composables/useOperationCards.ts'
 
-const panelId = 'files-upload-operations'
-const headingId = `${panelId}-title`
-const recentHeadingId = `${panelId}-recent`
-const title = t('files', 'File operations')
-const statusText: Record<UploadStatus, string> = {
-	[UploadStatus.INITIALIZED]: t('files', 'Waiting to upload'),
-	[UploadStatus.UPLOADING]: t('files', 'Uploading'),
-	[UploadStatus.ASSEMBLING]: t('files', 'Assembling file on the server'),
-	[UploadStatus.FINISHED]: t('files', 'Uploaded'),
-	[UploadStatus.CANCELLED]: t('files', 'Upload cancelled'),
-	[UploadStatus.FAILED]: t('files', 'Upload failed'),
-}
-
-const { active, isPreparing, isReading, recent, cancel, cancelPreparation } = observeUploadOperations(getUploader())
+const panelId = 'files-operation-activity'
+const { cards, activity, transfers } = useOperationCards(getUploader())
 const open = ref(false)
+const root = ref<HTMLElement>()
 const heading = ref<HTMLHeadingElement>()
 const trigger = ref<InstanceType<typeof NcButton>>()
-
+const filter = ref<'all' | 'active' | 'issues'>('all')
+const filters = [
+	{ id: 'all', label: t('files', 'All') },
+	{ id: 'active', label: t('files', 'Active') },
+	{ id: 'issues', label: t('files', 'Needs attention') },
+] as const
+const activeCount = computed(() => cards.value.filter((c) => c.active).length)
+const issues = computed(() => cards.value.filter((c) => c.issues > 0).length)
+const triggerLabel = computed(() => activeCount.value
+	? t('files', 'File operations, {count} active', { count: activeCount.value })
+	: issues.value ? t('files', 'File operations, {count} need attention', { count: issues.value }) : t('files', 'File operations'))
+const visible = computed(() => cards.value.filter((c) => filter.value === 'all' || (filter.value === 'active' ? c.active : c.issues > 0)))
+const emptyText = computed(() => filter.value === 'active'
+	? t('files', 'No active operations')
+	: filter.value === 'issues' ? t('files', 'No operations need attention') : t('files', 'No recent operations'))
 /**
- * @param expanded Whether to show the upload operations panel
+ *
+ * @param expanded Requested panel visibility
  */
 async function setOpen(expanded: boolean) {
 	open.value = expanded
 	await nextTick()
 	if (open.value) {
 		heading.value?.focus()
+		void activity.refresh()
 	} else {
 		(trigger.value?.$el as HTMLElement | undefined)?.focus()
 	}
 }
+/**
+ *
+ * @param event Pointer event on the document
+ */
+function outside(event: Event) {
+	if (open.value && event.target instanceof Node && !root.value?.contains(event.target)) {
+		open.value = false
+	}
+}
+onMounted(() => document.addEventListener('pointerdown', outside))
+onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
 </script>
 
 <style lang="scss" scoped>
-.upload-operations {
-	&__count {
-		position: absolute;
-		inset-block-start: 0;
-		inset-inline-end: 0;
-		min-width: 1rem;
-		padding-inline: 3px;
-		border-radius: var(--border-radius-pill);
-		background: var(--color-primary-element);
-		color: var(--color-primary-element-text);
-		font-size: .7rem;
-		line-height: 1rem;
-		text-align: center;
+.file-activity {
+	flex-shrink: 0;
+	&__badge {
+		display: inline-grid; place-items: center; min-width: 1.35em; height: 1.35em;
+		margin-inline-start: 4px; padding-inline: 3px; border-radius: var(--border-radius-pill);
+		background: var(--color-primary-element); color: var(--color-primary-element-text);
+		font-size: .85em; font-variant-numeric: tabular-nums;
+		&--issue { background: var(--color-error); color: var(--color-main-background); }
 	}
-
 	&__panel {
-		position: absolute;
-		z-index: 55;
-		inset-block-start: calc(100% + var(--default-grid-baseline));
-		inset-inline-end: 0;
-		width: min(360px, 100%);
-		max-height: min(65dvh, 36rem);
-		overflow: auto;
-		padding: 12px;
-		border: 1px solid var(--color-border);
-		border-radius: var(--border-radius-large);
-		background: var(--color-main-background);
-		color: var(--color-main-text);
-		box-shadow: 0 4px 16px var(--color-box-shadow);
-		scrollbar-gutter: stable;
-
-		h2, h3, p {
-			margin: 0;
-		}
-
-		h3 {
-			margin-block: 16px 6px;
-		}
+		position: absolute; z-index: 55; inset-block-start: calc(100% + 4px); inset-inline-end: 4px;
+		width: min(390px, calc(100% - 8px)); max-height: min(65dvh, 37rem);
+		display: flex; flex-direction: column; padding: 8px; border: 1px solid var(--color-border);
+		border-radius: var(--border-radius-large); background: var(--color-main-background);
+		color: var(--color-main-text); box-shadow: 0 6px 24px var(--color-box-shadow);
+		header { display: flex; align-items: center; justify-content: space-between; padding-inline-start: 8px; }
+		h2 { margin: 0; font-size: 1.14rem; font-weight: 650; }
 	}
-
-	&__heading,
-	&__row {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 8px;
+	&__filters {
+		display: flex; gap: 4px; padding: 4px 4px 8px; border-block-end: 1px solid var(--color-border);
+		button { margin: 0; padding: 4px 10px; min-height: 32px; border: 0; background: transparent; color: var(--color-text-maxcontrast); }
+		button[aria-pressed=true] { border-radius: var(--border-radius-pill); background: var(--color-primary-element-light); color: var(--color-primary-element-light-text); }
 	}
-
-	&__note {
-		padding-block-end: 8px;
-		color: var(--color-text-maxcontrast);
-	}
-
-	&__list {
-		display: grid;
-		gap: 8px;
-		padding: 0;
-		margin: 0;
-		list-style: none;
-	}
-
-	&__item {
-		padding: 8px;
-		border: 1px solid var(--color-border);
-		border-radius: var(--border-radius);
-
-		progress {
-			display: block;
-			width: 100%;
-			height: 8px;
-			margin-block: 8px 4px;
-			accent-color: var(--color-primary-element);
-		}
-	}
-
-	&__name {
-		font-weight: 600;
-		overflow-wrap: anywhere;
-	}
-
-	&__status {
-		color: var(--color-text-maxcontrast);
-
-		&--failed {
-			color: var(--color-error-text);
-		}
-	}
+	&__body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+	&__list { list-style: none; margin: 0; padding: 2px 0; }
+	&__empty { padding: 20px 10px; text-align: center; color: var(--color-text-maxcontrast); }
+	&__preparing { padding: 6px 10px; display: flex; justify-content: space-between; align-items: center; }
+}
+@media (max-width: 1000px) {
+	.file-activity__trigger-label { display: none; }
 }
 </style>

@@ -216,7 +216,7 @@ export async function onDropExternalFiles(root: RootDirectory, destination: IFol
 			const transfer = uploader.upload('/' + path, file, destination.source, undefined, (progress) => {
 				outcome.status = progress.status
 				record({ ...entry, ...progress })
-			})
+			}, { batchId: batch.batchId, path })
 			inFlight.add(transfer)
 			try {
 				const upload = await transfer

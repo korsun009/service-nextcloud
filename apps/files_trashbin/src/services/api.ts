@@ -32,16 +32,17 @@ const batchEndpoint = () => generateOcsUrl('apps/files/api/v1/operation-batches'
  */
 export async function emptyTrash(): Promise<TrashCleanupResult> {
 	let snapshot: ServerTrashBatch
+	const requestId = crypto.randomUUID?.()
+		?? [...crypto.getRandomValues(new Uint8Array(16))].map((byte) => byte.toString(16).padStart(2, '0')).join('')
 	try {
-		const requestId = crypto.randomUUID?.()
-			?? [...crypto.getRandomValues(new Uint8Array(16))].map((byte) => byte.toString(16).padStart(2, '0')).join('')
 		const { data } = await axios.post<OCSResponse<ServerTrashBatch>>(batchEndpoint() + '/empty-trash', { requestId })
 		snapshot = data.ocs.data
+		window.dispatchEvent(new Event('files:server-trash-updated'))
 	} catch (error) {
 		const response = (error as { response?: { status: number, data?: OCSResponse<{ code?: string }> } } | null)?.response
 		const code = response?.data?.ocs?.data?.code
 		if (response?.status === 409 && code === 'client_mode') {
-			return emptyTrashInBrowser()
+			return emptyTrashInBrowser(requestId)
 		}
 		if (response?.status === 409 && code === 'requires_client_session') {
 			showError(t('files_trashbin', 'This trash cannot be emptied in server mode'))
@@ -92,18 +93,26 @@ export async function emptyTrash(): Promise<TrashCleanupResult> {
 		showError(t('files_trashbin', 'Could not confirm the trash cleanup status'))
 		logger.error('Could not confirm trash cleanup status', { error, batchId: snapshot?.id })
 	}
+	window.dispatchEvent(new Event('files:server-trash-updated'))
 	return { type: 'server-items', entries: [...deleted.values()] }
 }
 
 /**
  * Use the native WebDAV collection DELETE for synchronous cleanup.
  */
-async function emptyTrashInBrowser(): Promise<TrashCleanupResult> {
+async function emptyTrashInBrowser(id: string): Promise<TrashCleanupResult> {
+	const createdAt = Date.now()
+	const publish = (status: 'running' | 'succeeded' | 'failed') => {
+		window.dispatchEvent(new CustomEvent('files:trash-cleanup', { detail: { id, status, createdAt } }))
+	}
+	publish('running')
 	try {
 		await axios.delete(`${defaultRemoteURL}/trashbin/${encodeURIComponent(getCurrentUser()!.uid)}/trash`)
+		publish('succeeded')
 		showSuccess(t('files_trashbin', 'All files have been permanently deleted'))
 		return { type: 'native-empty' }
 	} catch (error) {
+		publish('failed')
 		showError(t('files_trashbin', 'Failed to empty deleted files'))
 		logger.error('Failed to empty deleted files', { error })
 		return { type: 'unavailable' }

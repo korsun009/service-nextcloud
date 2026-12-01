@@ -133,13 +133,36 @@ class FileOperationQueue {
 		$qb->select('*')->from(self::BATCHES)
 			->where($this->eq($qb, 'owner', $owner))
 			->andWhere($this->publicScope($qb, false))
-			->andWhere($qb->expr()->notLike('request_id', $qb->createNamedParameter('dav:%')))
-			->andWhere($qb->expr()->orX(
-				$qb->expr()->isNull('completed_at'),
-				$qb->expr()->gt('completed_at', $qb->createNamedParameter($this->time->getTime() - self::HISTORY_SECONDS, IQueryBuilder::PARAM_INT)),
-			))
-			->orderBy('created_at', 'DESC')->addOrderBy('id', 'DESC')->setMaxResults(50);
-		return array_map($this->presentBatch(...), $this->all($qb));
+			->orderBy('created_at', 'DESC')->addOrderBy('id', 'DESC');
+		$recent = $this->db->getQueryBuilder();
+		$recent->select('*')->from(self::BATCHES)
+			->where($this->eq($recent, 'owner', $owner))
+			->andWhere($this->publicScope($recent, false))
+			->orderBy('created_at', 'DESC')->addOrderBy('id', 'DESC')
+			->andWhere($recent->expr()->notLike('request_id', $recent->createNamedParameter('dav:%')))
+			->andWhere($recent->expr()->gt('completed_at', $recent->createNamedParameter($this->time->getTime() - self::HISTORY_SECONDS, IQueryBuilder::PARAM_INT)))
+			->setMaxResults(50);
+		$qb->andWhere($qb->expr()->isNull('completed_at'));
+		// Query active batches first so a completion between the two queries cannot disappear.
+		$batches = array_column(array_map($this->presentBatch(...), [...$this->all($qb), ...$this->all($recent)]), null, 'id');
+		foreach (array_chunk(array_keys($batches), 250) as $ids) {
+			$items = $this->db->getQueryBuilder();
+			$items->select('batch_id', 'state')->addSelect($items->func()->count('*', 'item_count'))->from(self::ITEMS)
+				->where($items->expr()->in('batch_id', $items->createNamedParameter($ids, IQueryBuilder::PARAM_STR_ARRAY)))
+				->groupBy('batch_id', 'state');
+			foreach ($this->all($items) as $row) {
+				$batches[$row['batch_id']]['counts'][$row['state']] = (int)$row['item_count'];
+			}
+			$first = $this->db->getQueryBuilder();
+			$first->select('batch_id', 'payload')->from(self::ITEMS)
+				->where($first->expr()->in('batch_id', $first->createNamedParameter($ids, IQueryBuilder::PARAM_STR_ARRAY)))
+				->andWhere($first->expr()->eq('ordinal', $first->createNamedParameter(0, IQueryBuilder::PARAM_INT)));
+			foreach ($this->all($first) as $row) {
+				$entry = json_decode($row['payload'], true, flags: JSON_THROW_ON_ERROR);
+				$batches[$row['batch_id']]['first'] = array_intersect_key($entry, ['source' => true, 'destination' => true]);
+			}
+		}
+		return array_values($batches);
 	}
 
 	public function listActive(string $owner): array {
@@ -390,6 +413,7 @@ class FileOperationQueue {
 		return [
 			'id' => $batch['id'],
 			'operation' => $batch['operation'],
+			'emptyTrash' => $batch['payload_hash'] === hash('sha256', 'empty-trash'),
 			'mode' => 'server',
 			'status' => $batch['state'],
 			'total' => (int)$batch['entry_count'],
