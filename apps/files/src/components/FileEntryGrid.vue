@@ -11,6 +11,7 @@
 			'files-list__row--dragover': dragover,
 			'files-list__row--loading': isLoading,
 		}"
+		:style="isCutSource(source.source) ? { opacity: 0.6 } : undefined"
 		data-cy-files-list-row
 		:data-cy-files-list-row-fileid="fileid"
 		:data-cy-files-list-row-name="source.basename"
@@ -99,6 +100,7 @@ import { useActiveStore } from '../store/active.ts'
 import { useDragAndDropStore } from '../store/dragging.ts'
 import { useFilesStore } from '../store/files.ts'
 import { useRenamingStore } from '../store/renaming.ts'
+import { isCutSource } from '../composables/useFileClipboard.ts'
 import { useSelectionStore } from '../store/selection.ts'
 import { useUserConfigStore } from '../store/userconfig.ts'
 import FileEntryMixin from './FileEntryMixin.ts'
@@ -154,6 +156,7 @@ export default defineComponent({
 			filesStore,
 			renamingStore,
 			selectionStore,
+			isCutSource,
 			userConfigStore: useUserConfigStore(),
 		}
 	},

@@ -221,6 +221,7 @@ import FilesNewContextMenu from '../components/FilesNewContextMenu.vue'
 import FileUploadOperations from '../components/FileUploadOperations.vue'
 import { useEnabledFileListActions } from '../composables/useFileListActions.ts'
 import { useFileListWidth } from '../composables/useFileListWidth.ts'
+import { useFileClipboard } from '../composables/useFileClipboard.ts'
 import { useFileOperationBusy } from '../composables/useFileOperationBusy.ts'
 import { useRouteParameters } from '../composables/useRouteParameters.ts'
 import filesSortingMixin from '../mixins/filesSorting.ts'
@@ -281,6 +282,7 @@ export default defineComponent({
 	},
 
 	setup() {
+		useFileClipboard()
 		const sidebar = useSidebarStore()
 		const activeStore = useActiveStore()
 		const filesStore = useFilesStore()
