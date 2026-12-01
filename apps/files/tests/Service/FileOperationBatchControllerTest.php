@@ -44,6 +44,17 @@ class FileOperationBatchControllerTest extends TestCase {
 		return new FileOperationBatchController('files', $this->createStub(IRequest::class), $session, $settings, $queue, $jobs, $executor, $lockdown, new NullLogger());
 	}
 
+	public function testClientReceiptUsesPrivateOwnerAndUuid(): void {
+		$request = 'a0f12345-1234-1234-1234-123456789abc';
+		$batch = str_repeat('a', 32);
+		$queue = $this->createMock(FileOperationQueue::class);
+		$queue->expects(self::once())->method('findRequest')->with('owner', $request)->willReturn(['id' => $batch]);
+		$queue->expects(self::once())->method('get')->with('owner', $batch)->willReturn(['id' => $batch]);
+		$controller = $this->controller($queue, $this->createStub(FileOperationExecutor::class), $this->createStub(IJobList::class), false);
+		self::assertSame(404, $controller->showClientRequest('dav:' . $request)->getStatus());
+		self::assertSame(['id' => $batch], $controller->showClientRequest($request)->getData());
+	}
+
 	public function testClientModeRejectsBeforeEnqueue(): void {
 		$queue = $this->createMock(FileOperationQueue::class);
 		$queue->expects($this->once())->method('findRequest')->with('owner', 'request-1')->willReturn(null);

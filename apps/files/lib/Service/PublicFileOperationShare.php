@@ -42,6 +42,7 @@ class PublicFileOperationShare {
 		private readonly EncryptionManager $encryption,
 		private readonly IUserManager $users,
 		private readonly IUserConfig $userConfig,
+		private readonly FileOperationIdentity $identity,
 	) {
 	}
 
@@ -104,13 +105,12 @@ class PublicFileOperationShare {
 				$entry['destinationParentId'] = $parent->getId();
 			}
 			$this->checkNodePermissions($operation, $entry, $source, $parent);
-			$identity = \OCP\Server::get(FileOperationIdentity::class);
-			$sourceIdentity = $identity->forNode($source);
+			$sourceIdentity = $this->identity->forNode($source);
 			if ($sourceIdentity !== null) {
 				$entry['reservations'] = [$sourceIdentity];
 			}
 			if (isset($entry['destination'])) {
-				$targetIdentity = $identity->forDestination($root, rawurldecode($entry['destination']));
+				$targetIdentity = $this->identity->forDestination($root, rawurldecode($entry['destination']));
 				if ($targetIdentity !== null) {
 					$entry['reservations'][] = $targetIdentity;
 				}

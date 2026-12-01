@@ -131,14 +131,15 @@ class PublicFileOperationController extends PublicShareController {
 		} catch (DomainException) {
 			return new DataResponse(['code' => 'request_id_conflict'], Http::STATUS_CONFLICT);
 		}
+		$response = $this->accepted($owner, $id);
 		try {
-			if (($this->queue->get($owner, $id, true)['status'] ?? null) !== 'completed') {
+			if (($response->getData()['status'] ?? null) !== 'completed') {
 				$this->jobs->add(FileOperationWakeJob::class, ['id' => $id]);
 			}
 		} catch (Throwable $error) {
 			$this->logger->error('Could not notify the public file-operation worker', ['batchId' => $id, 'exception' => $error]);
 		}
-		return $this->accepted($owner, $id);
+		return $response;
 	}
 
 	#[PublicPage]

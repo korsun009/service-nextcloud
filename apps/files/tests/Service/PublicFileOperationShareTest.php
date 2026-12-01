@@ -11,6 +11,7 @@ namespace OCA\Files\Tests\Service;
 
 use InvalidArgumentException;
 use OCA\DAV\Files\Sharing\PublicFileOperationShareView;
+use OCA\Files\Service\FileOperationIdentity;
 use OCA\Files\Service\FileOperationRequiresClientSession;
 use OCA\Files\Service\PublicFileOperationShare;
 use OCP\Config\IUserConfig;
@@ -93,6 +94,9 @@ class PublicFileOperationShareTest extends TestCase {
 		$users->method('get')->willReturnMap([['owner', $owner], ['sharer', $sharer]]);
 		$userConfig = $this->createStub(IUserConfig::class);
 		$userConfig->method('getValueBool')->willReturnCallback(fn (string $uid) => $uid !== $this->disabledUser);
+		$identity = $this->createStub(FileOperationIdentity::class);
+		$identity->method('forNode')->willReturnMap([[$source, ['storage' => 3, 'fileId' => 70, 'path' => 'folder/source & name']]]);
+		$identity->method('forDestination')->willReturnMap([[$this->root, 'target/file', ['storage' => 3, 'fileId' => null, 'path' => 'folder/target/file']]]);
 		$this->service = new PublicFileOperationShare(
 			$this->shares,
 			$config,
@@ -102,6 +106,7 @@ class PublicFileOperationShareTest extends TestCase {
 			$this->createStub(EncryptionManager::class),
 			$users,
 			$userConfig,
+			$identity,
 		);
 	}
 
@@ -213,6 +218,10 @@ class PublicFileOperationShareTest extends TestCase {
 			'overwrite' => false,
 			'fileId' => 70,
 			'destinationParentId' => 76,
+			'reservations' => [
+				['storage' => 3, 'fileId' => 70, 'path' => 'folder/source & name'],
+				['storage' => 3, 'fileId' => null, 'path' => 'folder/target/file'],
+			],
 		], $entry);
 	}
 

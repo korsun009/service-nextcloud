@@ -112,15 +112,16 @@ class FileOperationBatchController extends OCSController {
 			return new DataResponse(['code' => 'request_id_conflict'], Http::STATUS_CONFLICT);
 		}
 
+		$response = $this->accepted($owner, $id);
 		try {
-			if (($this->queue->get($owner, $id)['status'] ?? null) !== 'completed') {
+			if (($response->getData()['status'] ?? null) !== 'completed') {
 				$this->jobs->add(FileOperationWakeJob::class, ['id' => $id]);
 			}
 		} catch (Throwable $error) {
 			// The periodic job can pick up an accepted batch if the wake-up fails.
 			$this->logger->error('Could not notify the file-operation worker', ['batchId' => $id, 'exception' => $error]);
 		}
-		return $this->accepted($owner, $id);
+		return $response;
 	}
 
 	private function accepted(string $owner, string $id): DataResponse {
@@ -186,12 +187,23 @@ class FileOperationBatchController extends OCSController {
 	#[OpenAPI(scope: OpenAPI::SCOPE_IGNORE)]
 	#[Route(type: Route::TYPE_API, verb: 'GET', url: '/api/v1/operation-batches/request/{requestId}')]
 	public function showDavRequest(string $requestId): DataResponse {
+		return $this->lookupRequest($requestId, 'dav:');
+	}
+
+	#[NoAdminRequired]
+	#[OpenAPI(scope: OpenAPI::SCOPE_IGNORE)]
+	#[Route(type: Route::TYPE_API, verb: 'GET', url: '/api/v1/operation-batches/client-request/{requestId}')]
+	public function showClientRequest(string $requestId): DataResponse {
+		return $this->lookupRequest($requestId, '');
+	}
+
+	private function lookupRequest(string $requestId, string $namespace): DataResponse {
 		$owner = $this->session->getUser()?->getUID();
 		if ($owner === null || !$this->lockdown->canAccessFilesystem()) {
 			return new DataResponse(['code' => 'operation_forbidden'], Http::STATUS_FORBIDDEN);
 		}
 		$request = preg_match('/\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/i', $requestId) === 1
-			? $this->queue->findRequest($owner, 'dav:' . strtolower($requestId))
+			? $this->queue->findRequest($owner, $namespace . strtolower($requestId))
 			: null;
 		return $request === null
 			? new DataResponse(['code' => 'operation_batch_not_found'], Http::STATUS_NOT_FOUND)
