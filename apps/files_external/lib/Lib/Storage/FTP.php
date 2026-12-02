@@ -220,23 +220,40 @@ class FTP extends Common {
 	#[\Override]
 	public function opendir(string $path) {
 		$remotePath = $this->buildPath($path);
-		$files = $this->getConnection()->nlist($remotePath);
-		if ($files === false) {
-			// Some servers support a metadata listing when NLST is unavailable.
-			$files = [];
-			foreach ($this->listDirectory($remotePath) as $entry) {
-				if ($entry['type'] !== 'cdir' && $entry['type'] !== 'pdir') {
-					$files[] = $entry['name'];
-				}
+		if (!$this->secure) {
+			$names = $this->getConnection()->nlist($remotePath);
+			if ($names !== false) {
+				return IteratorDirectory::wrap($names);
 			}
 		}
-		return IteratorDirectory::wrap($files);
+
+		$entries = $this->readDirectoryMetadata($remotePath);
+		if ($entries === false) {
+			if ($this->secure) {
+				// Older servers may only offer a usable names-only listing.
+				$this->connection = null;
+				$names = $this->getConnection()->nlist($remotePath);
+				if ($names !== false) {
+					return IteratorDirectory::wrap($names);
+				}
+			}
+			throw new StorageNotAvailableException('Could not list FTP directory');
+		}
+		$names = [];
+		foreach ($entries as $entry) {
+			if ($entry['type'] !== 'cdir' && $entry['type'] !== 'pdir') {
+				$names[] = $entry['name'];
+			}
+		}
+		return IteratorDirectory::wrap($names);
 	}
 
-	private function listDirectory(string $remotePath): array {
+	private function readDirectoryMetadata(string $remotePath): array|false {
 		$entries = $this->getConnection()->mlsd($remotePath);
-		if ($entries === false) {
-			throw new StorageNotAvailableException('Could not list FTP directory');
+		if ($entries === false && $this->secure) {
+			// A failed TLS data transfer can leave unread replies on the control connection.
+			$this->connection = null;
+			$entries = $this->getConnection()->mlsd($remotePath);
 		}
 		return $entries;
 	}
@@ -376,7 +393,10 @@ class FTP extends Common {
 
 	#[\Override]
 	public function getDirectoryContent(string $directory): \Traversable {
-		$files = $this->listDirectory($this->buildPath($directory));
+		$files = $this->readDirectoryMetadata($this->buildPath($directory));
+		if ($files === false) {
+			throw new StorageNotAvailableException('Could not list FTP directory');
+		}
 		$mimeTypeDetector = Server::get(IMimeTypeDetector::class);
 
 		foreach ($files as $file) {
