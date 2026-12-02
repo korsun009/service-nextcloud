@@ -300,27 +300,27 @@ class SMB extends Common implements INotifyStorage {
 		if ($this->isRootDir($source) || $this->isRootDir($target)) {
 			return false;
 		}
-		if ($this->caseSensitive === false
-			&& mb_strtolower($target) === mb_strtolower($source)
-		) {
-			// Forbid changing case only on case-insensitive file system
-			return false;
-		}
-
+		$sameFoldedPath = mb_strtolower($source) === mb_strtolower($target);
 		$absoluteSource = $this->buildPath($source);
 		$absoluteTarget = $this->buildPath($target);
 		try {
-			$result = $this->share->rename($absoluteSource, $absoluteTarget);
-		} catch (AlreadyExistsException $e) {
-			if ($retry) {
-				$this->remove($target);
-				$result = $this->share->rename($absoluteSource, $absoluteTarget);
-			} else {
-				$this->logger->warning($e->getMessage(), ['exception' => $e]);
-				return false;
+			if (!$this->caseSensitive && $sameFoldedPath) {
+				if ($source === $target || dirname($source) !== dirname($target)) {
+					return false;
+				}
+				// A share can contain case-sensitive subdirectories. Protect an exact
+				// target even when it would be hidden from the normal file listing.
+				$name = basename($target);
+				foreach ($this->share->dir(dirname($absoluteTarget)) as $sibling) {
+					if ($sibling->getName() === $name) {
+						return false;
+					}
+				}
 			}
-		} catch (InvalidArgumentException $e) {
-			if ($retry) {
+			$result = $this->share->rename($absoluteSource, $absoluteTarget);
+		} catch (AlreadyExistsException|InvalidArgumentException $e) {
+			// Removing a differently cased alias here could unlink the source.
+			if ($retry && !$sameFoldedPath) {
 				$this->remove($target);
 				$result = $this->share->rename($absoluteSource, $absoluteTarget);
 			} else {
@@ -441,6 +441,18 @@ class SMB extends Common implements INotifyStorage {
 				case 'r':
 				case 'rb':
 					if (!$this->file_exists($path)) {
+						// Another mount can remove a file while this mount still has its
+						// cached entry. Ask SMB for the name directly; filtered listings,
+						// different case and an unavailable share cannot prove deletion.
+						if ($this->getCache()->inCache($path)) {
+							try {
+								$this->share->stat($fullPath);
+							} catch (NotFoundException $e) {
+								throw new \OCP\Files\NotFoundException($e->getMessage(), 0, $e);
+							} catch (Exception) {
+								// Keep the normal open failure when the server cannot confirm.
+							}
+						}
 						$this->logger->warning('Failed to open ' . $path . ' on ' . $this->getId() . ', file doesn\'t exist.');
 						return false;
 					}
@@ -490,6 +502,10 @@ class SMB extends Common implements INotifyStorage {
 			}
 			return false;
 		} catch (NotFoundException $e) {
+			// A file can disappear after file_exists() and before the SMB read.
+			if (in_array($mode, ['r', 'rb'], true) && $this->getCache()->inCache($path)) {
+				throw new \OCP\Files\NotFoundException($e->getMessage(), 0, $e);
+			}
 			$this->logger->warning('Failed to open ' . $path . ' on ' . $this->getId() . ', not found.', ['exception' => $e]);
 			return false;
 		} catch (ForbiddenException $e) {
