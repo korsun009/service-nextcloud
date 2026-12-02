@@ -112,4 +112,18 @@ class SwiftTest extends \Test\Files\Storage\Storage {
 			}
 		}
 	}
+
+	public function testRefuseReplacingPopulatedDirectoryBeforeChangingAnyObject(): void {
+		foreach (['source', 'target'] as $directory) {
+			self::assertTrue($this->instance->mkdir($directory));
+			$this->instance->file_put_contents($directory . '/same.txt', $directory);
+		}
+		$this->instance->file_put_contents('target/keep.txt', 'keep');
+		foreach (['copy', 'rename'] as $action) {
+			self::assertFalse($this->instance->$action('source', 'target'));
+			self::assertSame('source', $this->instance->file_get_contents('source/same.txt'));
+			self::assertSame('target', $this->instance->file_get_contents('target/same.txt'));
+			self::assertSame('keep', $this->instance->file_get_contents('target/keep.txt'));
+		}
+	}
 }

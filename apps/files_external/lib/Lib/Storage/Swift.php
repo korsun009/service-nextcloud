@@ -506,7 +506,12 @@ class Swift extends Common {
 		try {
 			$sources = $this->snapshot($source, $type);
 			$targetType = $this->filetype($target);
-			$obsolete = $targetType ? $this->snapshot($target, $targetType) : [];
+			if ($targetType && ($type !== $targetType
+				|| ($targetType === 'dir' && count($this->snapshot($target, $targetType)) > 1))) {
+				// Swift cannot atomically replace a populated tree. A partial overwrite
+				// would destroy existing destination data if a later request failed.
+				return false;
+			}
 			foreach ($sources as $name => $hash) {
 				$name = (string)$name;
 				$destination = $target . substr($name, strlen($source));
@@ -531,13 +536,12 @@ class Swift extends Common {
 				if (trim($copy->hash, '"') !== $hash) {
 					return false;
 				}
-				unset($obsolete[$destination]);
 			}
 			if ($move && $sources !== $this->snapshot($source, $type)) {
 				return false;
 			}
 			// A second recursive delete would also remove new objects written directly to Swift.
-			$remove = $move ? $obsolete + $sources : $obsolete;
+			$remove = $move ? $sources : [];
 			krsort($remove, SORT_STRING);
 			foreach ($remove as $name => $hash) {
 				$name = (string)$name;
