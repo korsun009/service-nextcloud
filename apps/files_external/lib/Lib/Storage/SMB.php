@@ -441,6 +441,18 @@ class SMB extends Common implements INotifyStorage {
 				case 'r':
 				case 'rb':
 					if (!$this->file_exists($path)) {
+						// Another mount can remove a file while this mount still has its
+						// cached entry. Ask SMB for the name directly; filtered listings,
+						// different case and an unavailable share cannot prove deletion.
+						if ($this->getCache()->inCache($path)) {
+							try {
+								$this->share->stat($fullPath);
+							} catch (NotFoundException $e) {
+								throw new \OCP\Files\NotFoundException($e->getMessage(), 0, $e);
+							} catch (Exception) {
+								// Keep the normal open failure when the server cannot confirm.
+							}
+						}
 						$this->logger->warning('Failed to open ' . $path . ' on ' . $this->getId() . ', file doesn\'t exist.');
 						return false;
 					}
@@ -490,6 +502,10 @@ class SMB extends Common implements INotifyStorage {
 			}
 			return false;
 		} catch (NotFoundException $e) {
+			// A file can disappear after file_exists() and before the SMB read.
+			if (in_array($mode, ['r', 'rb'], true) && $this->getCache()->inCache($path)) {
+				throw new \OCP\Files\NotFoundException($e->getMessage(), 0, $e);
+			}
 			$this->logger->warning('Failed to open ' . $path . ' on ' . $this->getId() . ', not found.', ['exception' => $e]);
 			return false;
 		} catch (ForbiddenException $e) {
