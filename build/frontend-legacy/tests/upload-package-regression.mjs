@@ -3,11 +3,6 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-/**
- * SPDX-FileCopyrightText: 2026 Nextcloud GmbH and Nextcloud contributors
- * SPDX-License-Identifier: AGPL-3.0-or-later
- */
-
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { posix } from 'node:path'
@@ -59,7 +54,7 @@ async function makeUploader(file, { request = async () => ({}), chunkSize = 0, c
 	const getCurrentUser = () => ({ uid: 'tester' })
 	const generateRemoteUrl = (path) => 'https://fixture.test/remote.php/' + path
 	const fakeWindow = { FileSystemDirectoryEntry: TestDirectoryEntry, OC: { appConfig: { files: { max_chunk_size: chunkSize } } } }
-	const { Uploader, Upload, Status, pickerComputed } = vm.runInNewContext(protocol + runtime + '\n;({ Uploader, Upload, Status, pickerComputed: { ' + picker + '} })', {
+	const { Uploader, Upload, Status, chunkSizeFor, pickerComputed } = vm.runInNewContext(protocol + runtime + '\n;({ Uploader, Upload, Status, chunkSizeFor: getMaxChunksSize, pickerComputed: { ' + picker + '} })', {
 		File, Blob, AbortController, AbortSignal, Event, EventTarget, CustomEvent, URL, crypto, structuredClone,
 		PQueue, PCancelable, PQueue__default: { default: PQueue }, PCancelable__default: { default: PCancelable },
 		window: fakeWindow, basename: posix.basename, normalize: posix.normalize, encodePath,
@@ -86,10 +81,62 @@ async function makeUploader(file, { request = async () => ({}), chunkSize = 0, c
 	const completes = []
 	uploader.eta.addEventListener('upload-batch-entry', ({ detail }) => records.set(detail.path, detail))
 	uploader.eta.addEventListener('upload-batch-complete', ({ detail }) => completes.push(detail.batchId))
-	return { uploader, records, completes, Upload, Status, pickerComputed, roots }
+	return { uploader, records, completes, Upload, Status, chunkSizeFor, pickerComputed, roots }
 }
 
 for (const [variant, file] of Object.entries(variants)) {
+	test(`${variant} covers the final byte when the configured chunk size is missing`, async () => {
+		const size = (10_000 + 1) * 10 * 1024 * 1024
+		const { chunkSizeFor, Upload } = await makeUploader(file, { chunkSize: 'unset' })
+		const part = chunkSizeFor(size)
+		const upload = new Upload('virtual.bin', true, size, new File([], 'virtual.bin'))
+		assert.ok(upload.chunks <= 10_000)
+		assert.ok((upload.chunks - 1) * part < size)
+		assert.ok(upload.chunks * part >= size)
+	})
+
+	test(`${variant} uploads directory entries when browser constructors are unavailable`, async () => {
+		const { uploader, records } = await makeUploader(file)
+		const child = new File(['hello'], 'hello.txt')
+		const pages = [[{ name: child.name, fullPath: '/folder/hello.txt', isFile: true, isDirectory: false, file: (accept) => accept(child) }], []]
+		const dir = { name: 'folder', fullPath: '/folder', isDirectory: true, isFile: false,
+			createReader: () => ({ readEntries: (accept) => accept(pages.shift()) }) }
+		await uploader.batchUpload('', [dir])
+		assert.equal(records.get('folder/hello.txt')?.status, 'finished')
+		assert.equal(pages.length, 0)
+	})
+
+	test(`${variant} keeps generated names distinct from existing and incoming files`, async () => {
+		const dir = new URL('../node_modules/@nextcloud/upload/dist/chunks/', import.meta.url)
+		const source = await readFile(new URL(file, dir), 'utf8')
+		const pickerFile = variant === 'ESM' ? 'ConflictPicker-BRRUCIWm.mjs' : 'ConflictPicker-BK_g1i6T.cjs'
+		const component = await readFile(new URL(pickerFile, dir), 'utf8')
+		const { getUniqueName } = await import('../node_modules/@nextcloud/files/dist/utils/filename.mjs')
+		const globals = { File, getUniqueName, isFileSystemEntry: () => false, index: { isFileSystemEntry: () => false, logger: { debug() {} } },
+			files: { getUniqueName, validateFilename() {} }, validateFilename() {}, logger: { debug() {} } }
+		const submit = component.slice(component.indexOf('    onSubmit()'), component.indexOf('    scrollValidityInputIntoView()'))
+		const onSubmit = vm.runInNewContext('({' + submit + '}).onSubmit', globals)
+		const start = source.indexOf('function getConflicts(')
+		const getConflicts = vm.runInNewContext('(' + source.slice(start, source.indexOf('\n}', start) + 2) + ')', globals)
+		const handlerStart = source.indexOf('function uploadConflictHandler(')
+		const handler = vm.runInNewContext('(' + source.slice(handlerStart, source.indexOf('\n}', handlerStart) + 2) + ')', {
+			...globals, getConflicts,
+			openConflictPicker: async (_, conflicts, content, options) => {
+				let result
+				onSubmit.call({ isEnoughSelected: true, newSelected: conflicts, oldSelected: content, content,
+					reservedNames: options.reservedNames || [], $emit(_, selected) { result = selected } })
+				return result
+			},
+		})
+		const files = ['a.txt', 'a (1).txt'].map((name) => new File([name], name))
+		const resolved = await handler(async () => [{ basename: 'a.txt' }])(files, '')
+		assert.equal(resolved.length, 2)
+		assert.equal(new Set(resolved.map((f) => f.name)).size, 2)
+		assert.equal(await resolved.find((f) => f.name === 'a (2).txt').text(), 'a.txt')
+	})
+
+
+
 	test(`${variant} creates child directories in a destination with URL delimiters`, async () => {
 		const { uploader, roots, records } = await makeUploader(file)
 		uploader._destinationFolder.source += '/a #?%/\u0432\u0445\u043e\u0434'

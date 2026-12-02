@@ -45,7 +45,20 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-SPoS3_zU.mjs b/nod
      headers,
      "axios-retry": {
        retries,
-@@ -156,9 +160,10 @@
+@@ -126,10 +130,8 @@
+   if (maxChunkSize <= 0) {
+     return 0;
+   }
+-  if (!Number(maxChunkSize)) {
+-    return 10 * 1024 * 1024;
+-  }
+-  const minimumChunkSize = Math.max(Number(maxChunkSize), 5 * 1024 * 1024);
++  const configured = Number(maxChunkSize);
++  const minimumChunkSize = Number.isFinite(configured) ? Math.max(configured, 5 * 1024 * 1024) : 10 * 1024 * 1024;
+   if (fileSize === void 0) {
+     return minimumChunkSize;
+   }
+@@ -156,9 +158,10 @@
    _controller;
    _response = null;
    constructor(source, chunked = false, size, file) {
@@ -58,7 +71,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-SPoS3_zU.mjs b/nod
      this._chunks = this._isChunked ? chunks : 1;
      this._size = size;
      this._file = file;
-@@ -196,7 +201,7 @@
+@@ -196,7 +199,7 @@
     */
    set uploaded(length) {
      if (length >= this._size) {
@@ -67,7 +80,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-SPoS3_zU.mjs b/nod
        this._uploaded = this._size;
        return;
      }
-@@ -225,6 +230,7 @@
+@@ -225,6 +228,7 @@
     * Cancel any ongoing requests linked to this upload
     */
    cancel() {
@@ -75,7 +88,21 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-SPoS3_zU.mjs b/nod
      this._controller.abort();
      this._status = 4;
    }
-@@ -240,6 +246,7 @@
+@@ -233,13 +237,18 @@
+  * SPDX-FileCopyrightText: 2024 Nextcloud GmbH and Nextcloud contributors
+  * SPDX-License-Identifier: AGPL-3.0-or-later
+  */
+-const isFileSystemDirectoryEntry = (o) => "FileSystemDirectoryEntry" in window && o instanceof FileSystemDirectoryEntry;
+-const isFileSystemFileEntry = (o) => "FileSystemFileEntry" in window && o instanceof FileSystemFileEntry;
+-const isFileSystemEntry = (o) => "FileSystemEntry" in window && o instanceof FileSystemEntry;
++const hasEntryShape = (o) => typeof o === "object" && o !== null
++  && typeof o.isFile === "boolean" && typeof o.isDirectory === "boolean" && typeof o.fullPath === "string";
++const isFileSystemDirectoryEntry = (o) => ("FileSystemDirectoryEntry" in window && o instanceof FileSystemDirectoryEntry)
++  || (hasEntryShape(o) && o.isDirectory && typeof o.createReader === "function");
++const isFileSystemFileEntry = (o) => ("FileSystemFileEntry" in window && o instanceof FileSystemFileEntry)
++  || (hasEntryShape(o) && o.isFile && typeof o.file === "function");
++const isFileSystemEntry = (o) => ("FileSystemEntry" in window && o instanceof FileSystemEntry) || hasEntryShape(o);
+ class Directory extends File {
    _originalName;
    _path;
    _children;
@@ -83,7 +110,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-SPoS3_zU.mjs b/nod
    constructor(path) {
      super([], basename(path), { type: "httpd/unix-directory", lastModified: 0 });
      this._children = /* @__PURE__ */ new Map();
-@@ -269,26 +276,43 @@
+@@ -269,26 +278,43 @@
     * Add multiple children at once
     * @param files The files to add
     */
@@ -138,7 +165,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-SPoS3_zU.mjs b/nod
        return;
      }
      file = file;
-@@ -306,10 +330,10 @@
+@@ -306,10 +332,10 @@
        } else {
          const base = relPath.slice(0, relPath.indexOf("/"));
          if (this._children.has(base)) {
@@ -151,7 +178,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-SPoS3_zU.mjs b/nod
            this._children.set(base, child);
          }
        }
-@@ -489,6 +513,46 @@
+@@ -489,6 +515,46 @@
    UploaderStatus2[UploaderStatus2["PAUSED"] = 2] = "PAUSED";
    return UploaderStatus2;
  })(UploaderStatus || {});
@@ -198,7 +225,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-SPoS3_zU.mjs b/nod
  class Uploader {
    // Initialized via setter in the constructor
    _destinationFolder;
-@@ -703,125 +767,204 @@
+@@ -703,125 +769,204 @@
     * }
     * ```
     */
@@ -503,7 +530,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-SPoS3_zU.mjs b/nod
        }
      });
    }
-@@ -832,170 +975,172 @@
+@@ -832,170 +977,172 @@
     * @param {string} root the root folder to upload to
     * @param retries number of retries
     */
@@ -825,7 +852,33 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-SPoS3_zU.mjs b/nod
    }
    /**
     * Create modification time headers if valid value is available.
-@@ -1409,10 +1554,7 @@
+@@ -1052,6 +1199,7 @@
+           dirname,
+           conflicts,
+           content,
++          reservedNames: options?.reservedNames ?? [],
+           recursiveUpload: options?.recursive === true
+         },
+         on: {
+@@ -1104,7 +1252,7 @@
+       const content = await contentsCallback(path).catch(() => []);
+       const conflicts = getConflicts(nodes, content);
+       if (conflicts.length > 0) {
+-        const { selected, renamed } = await openConflictPicker(path, conflicts, content, { recursive: true });
++        const { selected, renamed } = await openConflictPicker(path, conflicts, content, { recursive: true, reservedNames: nodes.map((node) => node.name) });
+         nodes = [
+           ...nodes.filter((node) => !conflicts.includes(node)),
+           ...selected,
+@@ -1123,7 +1271,7 @@
+           }
+           let newName = await showInvalidFilenameDialog(error);
+           if (newName !== false) {
+-            newName = getUniqueName(newName, nodes.map((node) => node.name));
++            newName = getUniqueName(newName, [...content.map((node) => node.basename), ...nodes.filter((node) => node !== file).map((node) => node.name)]);
+             Object.defineProperty(file, "name", { value: newName });
+             filesToUpload.push(file);
+           }
+@@ -1409,10 +1557,7 @@
        return this.queue.some((upload2) => upload2.status !== Status.CANCELLED);
      },
      isOnlyAssembling() {
@@ -837,7 +890,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-SPoS3_zU.mjs b/nod
      },
      isPaused() {
        return this.uploadManager.info?.status === UploaderStatus.PAUSED;
-@@ -1502,8 +1644,10 @@
+@@ -1502,8 +1647,10 @@
      async onPick() {
        const input = this.$refs.input;
        const files = input.files ? Array.from(input.files) : [];
@@ -896,7 +949,20 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
      headers,
      "axios-retry": {
        retries,
-@@ -170,9 +174,10 @@
+@@ -140,10 +144,8 @@
+   if (maxChunkSize <= 0) {
+     return 0;
+   }
+-  if (!Number(maxChunkSize)) {
+-    return 10 * 1024 * 1024;
+-  }
+-  const minimumChunkSize = Math.max(Number(maxChunkSize), 5 * 1024 * 1024);
++  const configured = Number(maxChunkSize);
++  const minimumChunkSize = Number.isFinite(configured) ? Math.max(configured, 5 * 1024 * 1024) : 10 * 1024 * 1024;
+   if (fileSize === void 0) {
+     return minimumChunkSize;
+   }
+@@ -170,9 +172,10 @@
    _controller;
    _response = null;
    constructor(source, chunked = false, size, file) {
@@ -909,7 +975,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
      this._chunks = this._isChunked ? chunks : 1;
      this._size = size;
      this._file = file;
-@@ -210,7 +215,7 @@
+@@ -210,7 +213,7 @@
     */
    set uploaded(length) {
      if (length >= this._size) {
@@ -918,7 +984,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
        this._uploaded = this._size;
        return;
      }
-@@ -239,6 +244,7 @@
+@@ -239,6 +242,7 @@
     * Cancel any ongoing requests linked to this upload
     */
    cancel() {
@@ -926,7 +992,21 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
      this._controller.abort();
      this._status = 4;
    }
-@@ -254,6 +260,7 @@
+@@ -247,13 +251,18 @@
+  * SPDX-FileCopyrightText: 2024 Nextcloud GmbH and Nextcloud contributors
+  * SPDX-License-Identifier: AGPL-3.0-or-later
+  */
+-const isFileSystemDirectoryEntry = (o) => "FileSystemDirectoryEntry" in window && o instanceof FileSystemDirectoryEntry;
+-const isFileSystemFileEntry = (o) => "FileSystemFileEntry" in window && o instanceof FileSystemFileEntry;
+-const isFileSystemEntry = (o) => "FileSystemEntry" in window && o instanceof FileSystemEntry;
++const hasEntryShape = (o) => typeof o === "object" && o !== null
++  && typeof o.isFile === "boolean" && typeof o.isDirectory === "boolean" && typeof o.fullPath === "string";
++const isFileSystemDirectoryEntry = (o) => ("FileSystemDirectoryEntry" in window && o instanceof FileSystemDirectoryEntry)
++  || (hasEntryShape(o) && o.isDirectory && typeof o.createReader === "function");
++const isFileSystemFileEntry = (o) => ("FileSystemFileEntry" in window && o instanceof FileSystemFileEntry)
++  || (hasEntryShape(o) && o.isFile && typeof o.file === "function");
++const isFileSystemEntry = (o) => ("FileSystemEntry" in window && o instanceof FileSystemEntry) || hasEntryShape(o);
+ class Directory extends File {
    _originalName;
    _path;
    _children;
@@ -934,7 +1014,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
    constructor(path2) {
      super([], paths.basename(path2), { type: "httpd/unix-directory", lastModified: 0 });
      this._children = /* @__PURE__ */ new Map();
-@@ -283,26 +290,43 @@
+@@ -283,26 +292,43 @@
     * Add multiple children at once
     * @param files The files to add
     */
@@ -990,7 +1070,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
        return;
      }
      file = file;
-@@ -320,10 +344,10 @@
+@@ -320,10 +346,10 @@
        } else {
          const base = relPath.slice(0, relPath.indexOf("/"));
          if (this._children.has(base)) {
@@ -1003,7 +1083,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
            this._children.set(base, child);
          }
        }
-@@ -503,6 +527,46 @@
+@@ -503,6 +529,46 @@
    UploaderStatus2[UploaderStatus2["PAUSED"] = 2] = "PAUSED";
    return UploaderStatus2;
  })(UploaderStatus || {});
@@ -1050,7 +1130,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
  class Uploader {
    // Initialized via setter in the constructor
    _destinationFolder;
-@@ -717,125 +781,204 @@
+@@ -717,125 +783,204 @@
     * }
     * ```
     */
@@ -1355,7 +1435,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
        }
      });
    }
-@@ -846,170 +989,172 @@
+@@ -846,170 +991,172 @@
     * @param {string} root the root folder to upload to
     * @param retries number of retries
     */
@@ -1677,7 +1757,33 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
    }
    /**
     * Create modification time headers if valid value is available.
-@@ -1423,10 +1568,7 @@
+@@ -1066,6 +1213,7 @@
+           dirname,
+           conflicts,
+           content,
++          reservedNames: options?.reservedNames ?? [],
+           recursiveUpload: options?.recursive === true
+         },
+         on: {
+@@ -1118,7 +1266,7 @@
+       const content = await contentsCallback(path2).catch(() => []);
+       const conflicts = getConflicts(nodes, content);
+       if (conflicts.length > 0) {
+-        const { selected, renamed } = await openConflictPicker(path2, conflicts, content, { recursive: true });
++        const { selected, renamed } = await openConflictPicker(path2, conflicts, content, { recursive: true, reservedNames: nodes.map((node) => node.name) });
+         nodes = [
+           ...nodes.filter((node) => !conflicts.includes(node)),
+           ...selected,
+@@ -1137,7 +1285,7 @@
+           }
+           let newName = await showInvalidFilenameDialog(error);
+           if (newName !== false) {
+-            newName = files.getUniqueName(newName, nodes.map((node) => node.name));
++            newName = files.getUniqueName(newName, [...content.map((node) => node.basename), ...nodes.filter((node) => node !== file).map((node) => node.name)]);
+             Object.defineProperty(file, "name", { value: newName });
+             filesToUpload.push(file);
+           }
+@@ -1423,10 +1571,7 @@
        return this.queue.some((upload2) => upload2.status !== Status.CANCELLED);
      },
      isOnlyAssembling() {
@@ -1689,7 +1795,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
      },
      isPaused() {
        return this.uploadManager.info?.status === UploaderStatus.PAUSED;
-@@ -1516,8 +1658,10 @@
+@@ -1516,8 +1661,10 @@
      async onPick() {
        const input = this.$refs.input;
        const files2 = input.files ? Array.from(input.files) : [];
@@ -1701,10 +1807,69 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
        } catch (error) {
          logger.debug("Error while uploading", { error });
        } finally {
+diff --git a/node_modules/@nextcloud/upload/dist/chunks/ConflictPicker-BRRUCIWm.mjs b/node_modules/@nextcloud/upload/dist/chunks/ConflictPicker-BRRUCIWm.mjs
+--- a/node_modules/@nextcloud/upload/dist/chunks/ConflictPicker-BRRUCIWm.mjs
++++ b/node_modules/@nextcloud/upload/dist/chunks/ConflictPicker-BRRUCIWm.mjs
+@@ -428,6 +428,7 @@
+       type: Array,
+       required: true
+     },
++    reservedNames: { type: Array, default: () => [] },
+     /** New files being moved/uploaded */
+     conflicts: {
+       type: Array,
+@@ -582,7 +583,7 @@
+         return;
+       }
+       const selectedOldNames = this.oldSelected.map((node) => node.basename);
+-      const directoryContent = this.content.map((node) => node.basename);
++      const directoryContent = [...this.content.map((node) => node.basename), ...this.reservedNames];
+       const renamed = [];
+       const toRename = this.newSelected.filter((node) => {
+         const name = node instanceof File || isFileSystemEntry(node) ? node.name : node.basename;
+@@ -592,6 +593,7 @@
+         toRename.forEach((file) => {
+           const name = file instanceof File || isFileSystemEntry(file) ? file.name : file.basename;
+           const newName = getUniqueName(name, directoryContent);
++          directoryContent.push(newName);
+           if (file instanceof File || isFileSystemEntry(file)) {
+             Object.defineProperty(file, "name", { value: newName });
+             renamed.push(file);
+diff --git a/node_modules/@nextcloud/upload/dist/chunks/ConflictPicker-BK_g1i6T.cjs b/node_modules/@nextcloud/upload/dist/chunks/ConflictPicker-BK_g1i6T.cjs
+--- a/node_modules/@nextcloud/upload/dist/chunks/ConflictPicker-BK_g1i6T.cjs
++++ b/node_modules/@nextcloud/upload/dist/chunks/ConflictPicker-BK_g1i6T.cjs
+@@ -435,6 +435,7 @@
+       type: Array,
+       required: true
+     },
++    reservedNames: { type: Array, default: () => [] },
+     /** New files being moved/uploaded */
+     conflicts: {
+       type: Array,
+@@ -589,7 +590,7 @@
+         return;
+       }
+       const selectedOldNames = this.oldSelected.map((node) => node.basename);
+-      const directoryContent = this.content.map((node) => node.basename);
++      const directoryContent = [...this.content.map((node) => node.basename), ...this.reservedNames];
+       const renamed = [];
+       const toRename = this.newSelected.filter((node) => {
+         const name = node instanceof File || index.isFileSystemEntry(node) ? node.name : node.basename;
+@@ -599,6 +600,7 @@
+         toRename.forEach((file) => {
+           const name = file instanceof File || index.isFileSystemEntry(file) ? file.name : file.basename;
+           const newName = files.getUniqueName(name, directoryContent);
++          directoryContent.push(newName);
+           if (file instanceof File || index.isFileSystemEntry(file)) {
+             Object.defineProperty(file, "name", { value: newName });
+             renamed.push(file);
 diff --git a/node_modules/@nextcloud/upload/dist/index.d.ts b/node_modules/@nextcloud/upload/dist/index.d.ts
 --- a/node_modules/@nextcloud/upload/dist/index.d.ts
 +++ b/node_modules/@nextcloud/upload/dist/index.d.ts
-@@ -134,4 +134,19 @@
+@@ -131,7 +131,22 @@
+     get speedReadable(): string;
+ }
+
 +export declare type UploadBatchStatus = 'queued' | 'uploading' | 'retrying' | 'assembling' | 'finished' | 'failed' | 'cancelled' | 'skipped' | 'blocked';
 +
 +export declare interface UploadBatchEntry {
