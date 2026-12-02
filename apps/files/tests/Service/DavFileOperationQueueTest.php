@@ -71,6 +71,7 @@ class DavFileOperationQueueTest extends TestCase {
 		$response = new Response();
 		$server->emit('afterMethod:OPTIONS', [$this->request('OPTIONS', 'files/alice', [DavFileOperationQueue::VERSION_HEADER => '1']), $response]);
 		self::assertSame('server', $response->getHeader(DavFileOperationQueue::MODE_HEADER));
+		self::assertSame(DavFileOperationQueue::REPLAY_METHOD, $response->getHeader(DavFileOperationQueue::REPLAY_HEADER));
 		self::assertTrue($server->emit('method:DELETE', [$this->request('DELETE', 'files/alice/a'), new Response()]));
 		self::assertTrue($server->emit('method:MOVE', [$this->request('MOVE', 'uploads/alice/part/.file', [DavFileOperationQueue::VERSION_HEADER => '1', 'Prefer' => 'respond-async']), new Response()]));
 	}
@@ -100,6 +101,31 @@ class DavFileOperationQueueTest extends TestCase {
 		self::assertFalse($this->server($queue, true, $jobs)->emit('method:MOVE', [$request, $response]));
 		self::assertSame(202, $response->getStatus());
 		self::assertSame('/nc/ocs/v2.php/apps/files/api/v1/operation-batches/' . str_repeat('a', 32), $response->getHeader('Location'));
+	}
+
+	public function testGuardedReplayRequiresOriginalIdentityAndCannotRunAsSynchronousDav(): void {
+		$queue = $this->createMock(FileOperationQueue::class);
+		$queue->expects(self::once())->method('enqueue')->with('alice', 'dav:' . self::UUID, 'delete', self::isString(),
+			[['source' => 'files/alice/item', 'fileId' => 61]])->willReturn(str_repeat('b', 32));
+		$headers = [
+			DavFileOperationQueue::VERSION_HEADER => '1',
+			DavFileOperationQueue::REQUEST_HEADER => self::UUID,
+			DavFileOperationQueue::FILE_ID_HEADER => '61',
+			DavFileOperationQueue::REPLAY_HEADER => 'DELETE',
+			'Prefer' => 'respond-async',
+		];
+		foreach ([
+			[false, $headers, 409],
+			[true, $headers + ['If-Match' => '"etag"'], 409],
+			[true, array_diff_key($headers, [DavFileOperationQueue::FILE_ID_HEADER => true]), 400],
+			[true, [DavFileOperationQueue::REPLAY_HEADER => 'MOVE', 'Overwrite' => 'T'] + $headers, 400],
+			[true, $headers, 202],
+		] as [$enabled, $case, $expected]) {
+			$response = new Response();
+			$request = $this->request(DavFileOperationQueue::REPLAY_METHOD, 'files/alice/item', $case);
+			self::assertFalse($this->server($queue, $enabled)->emit('method:' . DavFileOperationQueue::REPLAY_METHOD, [$request, $response]));
+			self::assertSame($expected, $response->getStatus());
+		}
 	}
 
 	public function testNativePermanentDeletionUsesOriginalDavHandler(): void {

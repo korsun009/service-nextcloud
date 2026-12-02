@@ -24,6 +24,8 @@ use Throwable;
 
 class DavFileOperationQueue {
 	public const VERSION_HEADER = 'X-NC-Operation-Queue';
+	public const REPLAY_HEADER = 'X-NC-Operation-Replay';
+	public const REPLAY_METHOD = 'NC-FILE-OP-REPLAY';
 	public const MODE_HEADER = 'X-NC-Operation-Mode';
 	public const REQUEST_HEADER = 'X-NC-Operation-Request-Id';
 	public const FILE_ID_HEADER = 'X-NC-Operation-File-Id';
@@ -42,6 +44,18 @@ class DavFileOperationQueue {
 
 	public function register(Server $server): void {
 		$server->on('afterMethod:OPTIONS', $this->describe(...));
+		// This separate HTTP method cannot turn into a legacy mutation if queue support disappears.
+		$server->on('method:' . self::REPLAY_METHOD, function (RequestInterface $request, ResponseInterface $response) use ($server): bool {
+			$verb = $request->getHeader(self::REPLAY_HEADER);
+			if (!in_array($verb, ['MOVE', 'DELETE'], true) || $request->getHeader(self::FILE_ID_HEADER) === null
+				|| ($verb === 'MOVE' && $request->getHeader('Overwrite') !== 'F')) {
+				return $this->error($response, 400, 'invalid_operation_replay');
+			}
+			if ($this->submit($server, $request, $response, $verb)) {
+				return $this->error($response, 409, 'operation_replay_unavailable');
+			}
+			return false;
+		}, 10);
 		foreach (['MOVE', 'COPY', 'DELETE'] as $method) {
 			$server->on('method:' . $method, function (RequestInterface $request, ResponseInterface $response) use ($server): bool {
 				return $this->submit($server, $request, $response);
@@ -53,12 +67,13 @@ class DavFileOperationQueue {
 		$owner = $this->owner();
 		if ($owner !== null && $request->getHeader(self::VERSION_HEADER) === '1' && $this->isOwnerPath($request->getPath(), $owner)) {
 			$response->setHeader(self::VERSION_HEADER, '1');
+			$response->setHeader(self::REPLAY_HEADER, self::REPLAY_METHOD);
 			$response->setHeader(self::MODE_HEADER, $this->settings->getMode());
 			$response->setHeader('Cache-Control', 'private, no-store');
 		}
 	}
 
-	private function submit(Server $server, RequestInterface $request, ResponseInterface $response): bool {
+	private function submit(Server $server, RequestInterface $request, ResponseInterface $response, ?string $replayVerb = null): bool {
 		$owner = $this->owner();
 		$source = $request->getPath();
 		if ($owner === null || !$this->isOwnerPath($source, $owner) || $source === 'files/' . $owner
@@ -72,7 +87,7 @@ class DavFileOperationQueue {
 			return $this->error($response, 400, 'invalid_operation_request_id');
 		}
 		$requestId = 'dav:' . strtolower($requestId);
-		$method = $request->getMethod();
+		$method = $replayVerb ?? $request->getMethod();
 		$destination = $request->getHeader('Destination');
 		$overwrite = $request->getHeader('Overwrite');
 		$conditions = ['If', 'If-Match', 'If-None-Match', 'If-Modified-Since', 'If-Unmodified-Since', 'Lock-Token', 'X-NC-Skip-Trashbin'];
