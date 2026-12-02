@@ -685,6 +685,22 @@ class FileTest extends TestCase {
 		$file->setName("/i\nvalid");
 	}
 
+	public function testSetNameReportsStorageLock(): void {
+		$view = $this->getMockBuilder(View::class)
+			->onlyMethods(['getRelativePath', 'rename'])
+			->getMock();
+		$view->method('getRelativePath')->willReturnArgument(0);
+		$view->expects($this->once())->method('rename')->willThrowException(new LockedException('/valid'));
+		$info = new \OC\Files\FileInfo('/valid', $this->getMockStorage(), null, [
+			'permissions' => Constants::PERMISSION_ALL,
+			'type' => FileInfo::TYPE_FILE,
+		], null);
+		$file = new File($view, $info);
+
+		$this->expectException(FileLocked::class);
+		$file->setName('new-name');
+	}
+
 	public function testUploadAbort(): void {
 		// setup
 		/** @var View&MockObject */
