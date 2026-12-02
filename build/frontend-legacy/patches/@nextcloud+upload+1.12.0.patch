@@ -198,7 +198,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-SPoS3_zU.mjs b/nod
  class Uploader {
    // Initialized via setter in the constructor
    _destinationFolder;
-@@ -703,125 +767,203 @@
+@@ -703,125 +767,204 @@
     * }
     * ```
     */
@@ -281,7 +281,8 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-SPoS3_zU.mjs b/nod
 +          publishTree("", rootFolder, "queued");
 +        }
 +        batchUpload.status = Status.UPLOADING;
-+        const client = davGetClient(root, this._customHeaders);
++        const { origin } = new URL(root);
++        const client = davGetClient(origin + encodePath(root.slice(origin.length)), this._customHeaders);
 +        await this.uploadDirectory(destination, "", rootFolder, callback, client, batch);
 +        if (abort.signal.aborted) throw abort.signal.reason;
 +        if (errors.length > 0) throw new AggregateError(errors, t("Failed to upload the file"));
@@ -502,7 +503,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-SPoS3_zU.mjs b/nod
        }
      });
    }
-@@ -832,170 +974,172 @@
+@@ -832,170 +975,172 @@
     * @param {string} root the root folder to upload to
     * @param retries number of retries
     */
@@ -824,7 +825,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-SPoS3_zU.mjs b/nod
    }
    /**
     * Create modification time headers if valid value is available.
-@@ -1409,10 +1553,7 @@
+@@ -1409,10 +1554,7 @@
        return this.queue.some((upload2) => upload2.status !== Status.CANCELLED);
      },
      isOnlyAssembling() {
@@ -836,7 +837,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-SPoS3_zU.mjs b/nod
      },
      isPaused() {
        return this.uploadManager.info?.status === UploaderStatus.PAUSED;
-@@ -1502,8 +1643,10 @@
+@@ -1502,8 +1644,10 @@
      async onPick() {
        const input = this.$refs.input;
        const files = input.files ? Array.from(input.files) : [];
@@ -1049,7 +1050,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
  class Uploader {
    // Initialized via setter in the constructor
    _destinationFolder;
-@@ -717,125 +781,203 @@
+@@ -717,125 +781,204 @@
     * }
     * ```
     */
@@ -1132,7 +1133,8 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
 +          publishTree("", rootFolder, "queued");
 +        }
 +        batchUpload.status = Status.UPLOADING;
-+        const client = files.davGetClient(root, this._customHeaders);
++        const { origin } = new URL(root);
++        const client = files.davGetClient(origin + paths.encodePath(root.slice(origin.length)), this._customHeaders);
 +        await this.uploadDirectory(destination, "", rootFolder, callback, client, batch);
 +        if (abort.signal.aborted) throw abort.signal.reason;
 +        if (errors.length > 0) throw new AggregateError(errors, t("Failed to upload the file"));
@@ -1353,7 +1355,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
        }
      });
    }
-@@ -846,170 +988,172 @@
+@@ -846,170 +989,172 @@
     * @param {string} root the root folder to upload to
     * @param retries number of retries
     */
@@ -1675,7 +1677,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
    }
    /**
     * Create modification time headers if valid value is available.
-@@ -1423,10 +1567,7 @@
+@@ -1423,10 +1568,7 @@
        return this.queue.some((upload2) => upload2.status !== Status.CANCELLED);
      },
      isOnlyAssembling() {
@@ -1687,7 +1689,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
      },
      isPaused() {
        return this.uploadManager.info?.status === UploaderStatus.PAUSED;
-@@ -1516,8 +1657,10 @@
+@@ -1516,8 +1658,10 @@
      async onPick() {
        const input = this.$refs.input;
        const files2 = input.files ? Array.from(input.files) : [];

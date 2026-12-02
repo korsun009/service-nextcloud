@@ -52,7 +52,9 @@ async function makeUploader(file, { request = async () => ({}), chunkSize = 0, c
 		stat: async () => ({ type: 'directory' }),
 	}
 	const getCapabilities = () => ({ files: {} })
-	const davGetClient = () => client
+	const roots = []
+	const davGetClient = (root) => { roots.push(root); return client }
+	const encodePath = (path) => path.split('/').map(encodeURIComponent).join('/')
 	const axios = { request, isCancel }
 	const getCurrentUser = () => ({ uid: 'tester' })
 	const generateRemoteUrl = (path) => 'https://fixture.test/remote.php/' + path
@@ -60,8 +62,8 @@ async function makeUploader(file, { request = async () => ({}), chunkSize = 0, c
 	const { Uploader, Upload, Status, pickerComputed } = vm.runInNewContext(protocol + runtime + '\n;({ Uploader, Upload, Status, pickerComputed: { ' + picker + '} })', {
 		File, Blob, AbortController, AbortSignal, Event, EventTarget, CustomEvent, URL, crypto, structuredClone,
 		PQueue, PCancelable, PQueue__default: { default: PQueue }, PCancelable__default: { default: PCancelable },
-		window: fakeWindow, basename: posix.basename, normalize: posix.normalize, encodePath: encodeURI,
-		paths: { basename: posix.basename, encodePath: encodeURI }, path: posix,
+		window: fakeWindow, basename: posix.basename, normalize: posix.normalize, encodePath,
+		paths: { basename: posix.basename, encodePath }, path: posix,
 		files: { davGetClient }, davGetClient,
 		axios, axios__default: { default: axios }, isCancel,
 		getCapabilities, capabilities: { getCapabilities },
@@ -84,10 +86,18 @@ async function makeUploader(file, { request = async () => ({}), chunkSize = 0, c
 	const completes = []
 	uploader.eta.addEventListener('upload-batch-entry', ({ detail }) => records.set(detail.path, detail))
 	uploader.eta.addEventListener('upload-batch-complete', ({ detail }) => completes.push(detail.batchId))
-	return { uploader, records, completes, Upload, Status, pickerComputed }
+	return { uploader, records, completes, Upload, Status, pickerComputed, roots }
 }
 
 for (const [variant, file] of Object.entries(variants)) {
+	test(`${variant} creates child directories in a destination with URL delimiters`, async () => {
+		const { uploader, roots, records } = await makeUploader(file)
+		uploader._destinationFolder.source += '/a #?%/\u0432\u0445\u043e\u0434'
+		await uploader.batchUpload('', [new TestDirectoryEntry('empty', [])])
+		assert.deepEqual(roots, ['https://fixture.test/remote.php/dav/files/tester/original/a%20%23%3F%25/%D0%B2%D1%85%D0%BE%D0%B4'])
+		assert.equal(records.get('empty')?.status, 'finished')
+	})
+
 	test(`${variant} uploads all browser directory pages and a failed sibling does not abort other files`, async () => {
 		const calls = []
 		const { uploader, records, completes } = await makeUploader(file, {
