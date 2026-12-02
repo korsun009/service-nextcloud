@@ -92,8 +92,11 @@ class FtpConnection {
 		return @ftp_systype($this->connection);
 	}
 
-	public function nlist(string $path) {
+	public function nlist(string $path): array|false {
 		$files = @ftp_nlist($this->connection, $path);
+		if ($files === false) {
+			return false;
+		}
 		return array_map(function ($name) {
 			if (str_contains($name, '/')) {
 				$name = basename($name);

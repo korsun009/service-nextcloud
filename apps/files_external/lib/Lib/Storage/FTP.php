@@ -218,8 +218,26 @@ class FTP extends Common {
 
 	#[\Override]
 	public function opendir(string $path) {
-		$files = $this->getConnection()->nlist($this->buildPath($path));
+		$remotePath = $this->buildPath($path);
+		$files = $this->getConnection()->nlist($remotePath);
+		if ($files === false) {
+			// Some servers support a metadata listing when NLST is unavailable.
+			$files = [];
+			foreach ($this->listDirectory($remotePath) as $entry) {
+				if ($entry['type'] !== 'cdir' && $entry['type'] !== 'pdir') {
+					$files[] = $entry['name'];
+				}
+			}
+		}
 		return IteratorDirectory::wrap($files);
+	}
+
+	private function listDirectory(string $remotePath): array {
+		$entries = $this->getConnection()->mlsd($remotePath);
+		if ($entries === false) {
+			throw new StorageNotAvailableException('Could not list FTP directory');
+		}
+		return $entries;
 	}
 
 	#[\Override]
@@ -345,7 +363,7 @@ class FTP extends Common {
 
 	#[\Override]
 	public function getDirectoryContent(string $directory): \Traversable {
-		$files = $this->getConnection()->mlsd($this->buildPath($directory));
+		$files = $this->listDirectory($this->buildPath($directory));
 		$mimeTypeDetector = Server::get(IMimeTypeDetector::class);
 
 		foreach ($files as $file) {
