@@ -105,47 +105,70 @@ class FtpConnection {
 		}, $files);
 	}
 
-	public function mlsd(string $path) {
+	public function mlsd(string $path): array|false {
 		$files = @ftp_mlsd($this->connection, $path);
-
 		if ($files !== false) {
-			return array_map(function ($file) {
-				if (str_contains($file['name'], '/')) {
-					$file['name'] = basename($file['name']);
-				}
-				return $file;
-			}, $files);
-		} else {
-			// not all servers support mlsd, in those cases we parse the raw list ourselves
-			$rawList = @ftp_rawlist($this->connection, '-aln ' . $path);
-			if ($rawList === false) {
+			$entries = $this->normalizeMlsdListing($files);
+			if ($entries !== false) {
+				return $entries;
+			}
+		}
+
+		// Servers without MLSD or the type fact may still provide a complete LIST.
+		$rawList = @ftp_rawlist($this->connection, '-aln ' . $path);
+		return $rawList === false ? false : $this->parseRawList($rawList);
+	}
+
+	private function normalizeMlsdListing(array $files): array|false {
+		$entries = [];
+		foreach ($files as $file) {
+			// RFC 3659 specifies case-insensitive fact labels and type values.
+			$file = array_change_key_case($file, CASE_LOWER);
+			if (!isset($file['type'], $file['name']) || $file['type'] === '' || $file['name'] === '') {
 				return false;
 			}
-			return $this->parseRawList($rawList, $path);
+			$file['type'] = strtolower($file['type']);
+			if (str_contains($file['name'], '/')) {
+				$file['name'] = basename($file['name']);
+			}
+			$entries[] = $file;
 		}
+		return $entries;
 	}
 
 	// rawlist parsing logic is based on the ftp implementation from https://github.com/thephpleague/flysystem
-	private function parseRawList(array $rawList, string $directory): array {
-		return array_map(function ($item) use ($directory) {
-			return $this->parseRawListItem($item, $directory);
-		}, $rawList);
+	private function parseRawList(array $rawList): array|false {
+		$entries = [];
+		foreach ($rawList as $item) {
+			if (preg_match('/^total[ \t]+[0-9]+[ \t]*$/iD', $item)) {
+				continue;
+			}
+			$entry = $this->parseRawListItem($item);
+			if ($entry === false) {
+				return false;
+			}
+			$entries[] = $entry;
+		}
+		return $entries;
 	}
 
-	private function parseRawListItem(string $item, string $directory): array {
+	private function parseRawListItem(string $item): array|false {
 		$isWindows = preg_match('/^[0-9]{2,4}-[0-9]{2}-[0-9]{2}/', $item);
 
-		return $isWindows ? $this->parseWindowsItem($item, $directory) : $this->parseUnixItem($item, $directory);
+		return $isWindows ? $this->parseWindowsItem($item) : $this->parseUnixItem($item);
 	}
 
-	private function parseUnixItem(string $item, string $directory): array {
+	private function parseUnixItem(string $item): array|false {
 		$item = preg_replace('#\s+#', ' ', $item, 7);
 
 		if (count(explode(' ', $item, 9)) !== 9) {
-			throw new \RuntimeException("Metadata can't be parsed from item '$item' , not enough parts.");
+			return false;
 		}
 
 		[$permissions, /* $number */, /* $owner */, /* $group */, $size, $month, $day, $time, $name] = explode(' ', $item, 9);
+		if (!preg_match('/^[A-Za-z?-][A-Za-z?-]{9}[.+@]?$/D', $permissions) || $name === '') {
+			return false;
+		}
 		if ($name === '.') {
 			$type = 'cdir';
 		} elseif ($name === '..') {
@@ -154,8 +177,11 @@ class FtpConnection {
 			$type = substr($permissions, 0, 1) === 'd' ? 'dir' : 'file';
 		}
 
-		$parsedDate = (new \DateTime())
-			->setTimestamp(strtotime("$month $day $time"));
+		$timestamp = strtotime("$month $day $time");
+		if ($timestamp === false) {
+			return false;
+		}
+		$parsedDate = (new \DateTime())->setTimestamp($timestamp);
 		$tomorrow = (new \DateTime())->add(new \DateInterval('P1D'));
 
 		// since the provided date doesn't include the year, we either set it to the correct year
@@ -196,25 +222,36 @@ class FtpConnection {
 		}, '');
 	}
 
-	private function parseWindowsItem(string $item, string $directory): array {
-		$item = preg_replace('#\s+#', ' ', trim($item), 3);
+	private function parseWindowsItem(string $item): array|false {
+		$item = preg_replace('#\s+#', ' ', $item, 3);
 
 		if (count(explode(' ', $item, 4)) !== 4) {
-			throw new \RuntimeException("Metadata can't be parsed from item '$item' , not enough parts.");
+			return false;
 		}
 
 		[$date, $time, $size, $name] = explode(' ', $item, 4);
+		if ((!ctype_digit($size) && strcasecmp($size, '<DIR>') !== 0) || $name === '') {
+			return false;
+		}
 
-		// Check for the correct date/time format
-		$format = strlen($date) === 8 ? 'm-d-yH:iA' : 'Y-m-dH:i';
-		$formattedDate = \DateTime::createFromFormat($format, $date . $time)->format('YmdGis');
+		if (preg_match('/^\d{4}-/', $date)) {
+			$dateFormat = 'Y-m-d';
+		} else {
+			$dateFormat = strlen($date) === 8 ? 'm-d-y' : 'm-d-Y';
+		}
+		$timeFormat = preg_match('/[AP]M$/i', $time) ? 'h:iA' : 'H:i';
+		$parsedDate = \DateTime::createFromFormat('!' . $dateFormat . $timeFormat, $date . strtoupper($time));
+		if (!$parsedDate || \DateTime::getLastErrors() !== false) {
+			return false;
+		}
+		$formattedDate = $parsedDate->format('YmdHis');
 
 		if ($name === '.') {
 			$type = 'cdir';
 		} elseif ($name === '..') {
 			$type = 'pdir';
 		} else {
-			$type = ($size === '<DIR>') ? 'dir' : 'file';
+			$type = (strcasecmp($size, '<DIR>') === 0) ? 'dir' : 'file';
 		}
 
 		return [
