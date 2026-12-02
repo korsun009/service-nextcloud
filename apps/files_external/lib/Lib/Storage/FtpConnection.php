@@ -17,6 +17,9 @@ class FtpConnection {
 
 	public function __construct(bool $secure, string $hostname, int $port, string $username, string $password) {
 		if ($secure) {
+			if (!function_exists('ftp_ssl_connect')) {
+				throw new \RuntimeException('The PHP FTP extension was built without FTPS support');
+			}
 			$connection = ftp_ssl_connect($hostname, $port);
 		} else {
 			$connection = ftp_connect($hostname, $port);
