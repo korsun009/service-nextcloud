@@ -14,6 +14,7 @@ use OC\Files\Storage\Common;
 use OC\Files\Storage\PolyFill\CopyDirectory;
 use OCP\Constants;
 use OCP\Files\FileInfo;
+use OCP\Files\GenericFileException;
 use OCP\Files\IMimeTypeDetector;
 use OCP\Files\StorageNotAvailableException;
 use OCP\ITempManager;
@@ -312,8 +313,11 @@ class FTP extends Common {
 				}
 				$source = fopen($tmpFile, $mode);
 				return CallbackWrapper::wrap($source, null, null, function () use ($tmpFile, $path): void {
-					$this->writeStream($path, fopen($tmpFile, 'r'));
-					unlink($tmpFile);
+					try {
+						$this->writeStream($path, fopen($tmpFile, 'r'));
+					} finally {
+						unlink($tmpFile);
+					}
 				});
 		}
 		return false;
@@ -321,16 +325,19 @@ class FTP extends Common {
 
 	#[\Override]
 	public function writeStream(string $path, $stream, ?int $size = null): int {
-		if ($size === null) {
-			$stream = CountWrapper::wrap($stream, function ($writtenSize) use (&$size): void {
-				$size = $writtenSize;
-			});
+		$bytes = 0;
+		$stream = CountWrapper::wrap($stream, static function (int $written) use (&$bytes): void {
+			$bytes = $written;
+		});
+		try {
+			$success = $this->getConnection()->fput($this->buildPath($path), $stream);
+		} finally {
+			fclose($stream);
 		}
-
-		$this->getConnection()->fput($this->buildPath($path), $stream);
-		fclose($stream);
-
-		return $size;
+		if (!$success || ($size !== null && $bytes !== $size)) {
+			throw new GenericFileException('Could not complete the FTP file transfer');
+		}
+		return $bytes;
 	}
 
 	public function readStream(string $path) {
@@ -357,7 +364,6 @@ class FTP extends Common {
 
 	#[\Override]
 	public function rename(string $source, string $target): bool {
-		$this->unlink($target);
 		return $this->getConnection()->rename($this->buildPath($source), $this->buildPath($target));
 	}
 

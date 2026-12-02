@@ -9,6 +9,7 @@ namespace OCA\Files_External\Tests\Storage;
 
 use OCA\Files_External\Lib\Storage\FTP;
 use OCA\Files_External\Lib\Storage\FtpConnection;
+use OCP\Files\GenericFileException;
 use OCP\Files\StorageNotAvailableException;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
@@ -19,16 +20,16 @@ abstract class DisconnectedFtpConnection extends FtpConnection {
 	}
 }
 
-class FtpDirectoryListingTest extends TestCase {
+class FtpStorageTest extends TestCase {
 	private function connection(): FtpConnection&MockObject {
 		return $this->getMockBuilder(DisconnectedFtpConnection::class)
 			->disableOriginalConstructor()
-			->onlyMethods(['nlist', 'mlsd'])
+			->onlyMethods(['nlist', 'mlsd', 'rename', 'delete', 'fput'])
 			->getMock();
 	}
 
 	private function storage(FtpConnection $connection): FTP {
-		$storage = new FTP(['host' => 'example.test', 'user' => 'test', 'password' => '']);
+		$storage = new FTP(['host' => 'example.test', 'user' => 'test', 'password' => '', 'root' => 'fixture']);
 		(new \ReflectionProperty(FTP::class, 'connection'))->setValue($storage, $connection);
 		return $storage;
 	}
@@ -71,5 +72,48 @@ class FtpDirectoryListingTest extends TestCase {
 		$connection->expects($this->once())->method('mlsd')->willReturn(false);
 		$this->expectException(StorageNotAvailableException::class);
 		iterator_to_array($this->storage($connection)->getDirectoryContent('unavailable'));
+	}
+
+	public function testFailedRenamePreservesBothNames(): void {
+		$connection = $this->connection();
+		$connection->expects($this->once())->method('rename')->with('/fixture/source', '/fixture/target')->willReturn(false);
+		$connection->expects($this->never())->method('delete');
+		$this->assertFalse($this->storage($connection)->rename('source', 'target'));
+	}
+
+	public function testRejectedUploadClosesStreamAndReportsFailure(): void {
+		$connection = $this->connection();
+		$connection->expects($this->once())->method('fput')->willReturn(false);
+		$stream = fopen('php://temp', 'w+b');
+		try {
+			$this->storage($connection)->writeStream('target', $stream, 0);
+			$this->fail('A rejected zero-byte upload must not report success.');
+		} catch (GenericFileException) {
+			$this->assertFalse(is_resource($stream));
+		}
+	}
+
+	public function testUploadReturnsBytesActuallyRead(): void {
+		$connection = $this->connection();
+		$connection->expects($this->once())->method('fput')->willReturnCallback(static function (string $path, $stream): bool {
+			return stream_get_contents($stream) === 'test';
+		});
+		$stream = fopen('php://temp', 'w+b');
+		fwrite($stream, 'test');
+		rewind($stream);
+		$this->assertSame(4, $this->storage($connection)->writeStream('target', $stream));
+		$this->assertFalse(is_resource($stream));
+	}
+
+	public function testShortUploadIsNotSuccess(): void {
+		$connection = $this->connection();
+		$connection->expects($this->once())->method('fput')->willReturnCallback(static function (string $path, $stream): bool {
+			return fread($stream, 1) === 'a';
+		});
+		$stream = fopen('php://temp', 'w+b');
+		fwrite($stream, 'a');
+		rewind($stream);
+		$this->expectException(GenericFileException::class);
+		$this->storage($connection)->writeStream('target', $stream, 2);
 	}
 }
