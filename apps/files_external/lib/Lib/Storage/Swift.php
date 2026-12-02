@@ -103,7 +103,8 @@ class Swift extends Common {
 			return $object;
 		} catch (BadResponseError $e) {
 			if ($e->getResponse()->getStatusCode() !== 404) {
-				throw new StorageNotAvailableException('Could not read Swift object metadata', StorageNotAvailableException::STATUS_ERROR, $e);
+				$this->logFailure(__FUNCTION__, $e);
+				throw new StorageNotAvailableException('Could not read Swift object metadata');
 			}
 			$this->objectCache->set($path, false);
 			return false;
@@ -194,10 +195,7 @@ class Swift extends Common {
 			// with all properties
 			$this->objectCache->remove($path);
 		} catch (BadResponseError $e) {
-			Server::get(LoggerInterface::class)->error($e->getMessage(), [
-				'exception' => $e,
-				'app' => 'files_external',
-			]);
+			$this->logFailure(__FUNCTION__, $e);
 			return false;
 		}
 
@@ -243,10 +241,7 @@ class Swift extends Common {
 			$this->objectStore->deleteObject($path . '/');
 			$this->objectCache->remove($path . '/');
 		} catch (BadResponseError $e) {
-			Server::get(LoggerInterface::class)->error($e->getMessage(), [
-				'exception' => $e,
-				'app' => 'files_external',
-			]);
+			$this->logFailure(__FUNCTION__, $e);
 			return false;
 		}
 
@@ -280,10 +275,7 @@ class Swift extends Common {
 
 			return IteratorDirectory::wrap($files);
 		} catch (\Exception $e) {
-			Server::get(LoggerInterface::class)->error($e->getMessage(), [
-				'exception' => $e,
-				'app' => 'files_external',
-			]);
+			$this->logFailure(__FUNCTION__, $e);
 			return false;
 		}
 	}
@@ -303,10 +295,7 @@ class Swift extends Common {
 				return false;
 			}
 		} catch (BadResponseError $e) {
-			Server::get(LoggerInterface::class)->error($e->getMessage(), [
-				'exception' => $e,
-				'app' => 'files_external',
-			]);
+			$this->logFailure(__FUNCTION__, $e);
 			return false;
 		}
 
@@ -360,11 +349,8 @@ class Swift extends Common {
 			$this->objectCache->remove($path . '/');
 		} catch (BadResponseError $e) {
 			if ($e->getResponse()->getStatusCode() !== 404) {
-				Server::get(LoggerInterface::class)->error($e->getMessage(), [
-					'exception' => $e,
-					'app' => 'files_external',
-				]);
-				throw $e;
+				$this->logFailure(__FUNCTION__, $e);
+				throw new StorageNotAvailableException('Could not delete Swift object');
 			}
 		}
 
@@ -385,10 +371,7 @@ class Swift extends Common {
 				try {
 					return $this->objectStore->readObject($path);
 				} catch (BadResponseError $e) {
-					Server::get(LoggerInterface::class)->error($e->getMessage(), [
-						'exception' => $e,
-						'app' => 'files_external',
-					]);
+					$this->logFailure(__FUNCTION__, $e);
 					return false;
 				}
 			case 'w':
@@ -488,6 +471,16 @@ class Swift extends Common {
 		return $objects;
 	}
 
+	private function logFailure(string $operation, \Exception $error): void {
+		// SDK exceptions include the HTTP request, including authentication headers.
+		Server::get(LoggerInterface::class)->error('Swift {operation} failed ({error}, HTTP {status})', [
+			'app' => 'files_external',
+			'operation' => $operation,
+			'error' => $error::class,
+			'status' => $error instanceof BadResponseError ? $error->getResponse()->getStatusCode() : null,
+		]);
+	}
+
 	private function forgetObject(string $path): void {
 		$this->objectCache->remove(rtrim($path, '/'));
 		$this->objectCache->remove(rtrim($path, '/') . '/');
@@ -555,10 +548,7 @@ class Swift extends Common {
 			}
 			return true;
 		} catch (BadResponseError $e) {
-			Server::get(LoggerInterface::class)->error($e->getMessage(), [
-				'exception' => $e,
-				'app' => 'files_external',
-			]);
+			$this->logFailure(__FUNCTION__, $e);
 			return false;
 		}
 	}
