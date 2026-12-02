@@ -8,10 +8,13 @@ declare(strict_types=1);
 namespace OCA\Files_External\Tests\Storage;
 
 use Icewind\SMB\Exception\AlreadyExistsException;
+use Icewind\SMB\Exception\ConnectException;
+use Icewind\SMB\Exception\InvalidArgumentException;
 use Icewind\SMB\IFileInfo;
 use Icewind\SMB\IShare;
 use OCA\Files_External\Lib\Storage\SMB;
 use OCP\Cache\CappedMemoryCache;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Psr\Log\NullLogger;
 use Test\TestCase;
 
@@ -50,5 +53,22 @@ class SmbRenameTest extends TestCase {
 		$share = $this->createMock(IShare::class);
 		$share->expects($this->once())->method('rename')->willThrowException(new AlreadyExistsException('name'));
 		$this->assertFalse($this->storage($share, true)->rename('Name', 'name'));
+	}
+
+	public static function ambiguousRenames(): array {
+		return [
+			'Greek final sigma alias' => ['σ', 'ς', new AlreadyExistsException('ς')],
+			'alias of parent' => ['PARENT/σ', 'parent/ς', new InvalidArgumentException('parent/ς')],
+			'server rejected replacement of a different name' => ['source', 'target', new AlreadyExistsException('target')],
+			'server rejected arguments' => ['source', 'target', new InvalidArgumentException('target')],
+			'transport lost the response' => ['source', 'target', new ConnectException('disconnected')],
+		];
+	}
+
+	#[DataProvider('ambiguousRenames')]
+	public function testFailedRenameNeverDeletesOrRetries(string $source, string $target, \Exception $failure): void {
+		$share = $this->createMock(IShare::class);
+		$share->expects($this->once())->method('rename')->willThrowException($failure);
+		$this->assertFalse($this->storage($share, true)->rename($source, $target));
 	}
 }
