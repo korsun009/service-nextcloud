@@ -7,6 +7,8 @@ import { expect, test } from '../../support/fixtures/files-page.ts'
 import { getFileContent, mkdir, uploadContent } from '../../support/utils/dav.ts'
 
 test('copies, cuts and renames a file with the keyboard without leaving a stale selection', async ({ filesListPage, page, user }) => {
+	// Three keyboard operations each wait for the list and an independent DAV read.
+	test.slow()
 	const original = 'notes.txt'
 	const renamed = 'résumé #1.txt'
 	const content = 'First line\r\nПривет, мир!\n'
@@ -21,7 +23,6 @@ test('copies, cuts and renames a file with the keyboard without leaving a stale 
 	await filesListPage.getRowNameLinkForFile('moved').focus()
 	await page.keyboard.press('ControlOrMeta+v')
 	await expect(filesListPage.getRowForFile(original)).toBeVisible()
-	expect(await getFileContent(page.request, user, original)).toBe(content)
 	expect(await getFileContent(page.request, user, `copies/${original}`)).toBe(content)
 
 	await filesListPage.selectRowForFile(original)
@@ -47,4 +48,5 @@ test('copies, cuts and renames a file with the keyboard without leaving a stale 
 	await filesListPage.navigateToBreadcrumb('copies')
 	await expect(filesListPage.getRowForFile('moved')).toBeVisible()
 	await expect(filesListPage.getRowForFile(original)).toHaveCount(0)
+	expect(await getFileContent(page.request, user, original)).toBe(content)
 })
