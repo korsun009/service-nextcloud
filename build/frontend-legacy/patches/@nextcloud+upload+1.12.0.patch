@@ -57,7 +57,7 @@ index b761940..47490b9 100644
              Object.defineProperty(file, "name", { value: newName });
              renamed.push(file);
 diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs
-index d59fca7..5591e6d 100644
+index d59fca7..92ce2a6 100644
 --- a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs
 +++ b/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs
 @@ -87,10 +87,11 @@ async function uploadData(url, uploadData2, uploadOptions) {
@@ -601,7 +601,7 @@ index d59fca7..5591e6d 100644
        }
      });
    }
-@@ -846,170 +1006,172 @@ class Uploader {
+@@ -846,170 +1006,171 @@ class Uploader {
     * @param {string} root the root folder to upload to
     * @param retries number of retries
     */
@@ -693,11 +693,10 @@ index d59fca7..5591e6d 100644
 +        this.updateStats();
 +        const fileHeaders = { ...headers, ...this._mtimeHeader(file) };
 +        if (chunked) {
-+          await enqueueUploadRequest(this._jobQueue, signal, () => {
++          tempUrl = await enqueueUploadRequest(this._jobQueue, signal, () => {
 +            signal.throwIfAborted();
 +            report("uploading");
-+            tempUrl = getChunkWorkspaceUrl(this._isPublic);
-+            return initChunkWorkspace(tempUrl, encodedDestinationFile, retries, { ...headers }, signal);
++            return initChunkWorkspace(getChunkWorkspaceUrl(this._isPublic), encodedDestinationFile, retries, { ...headers }, signal);
 +          });
 +          const chunkAbort = new AbortController();
 +          const chunkSignal = AbortSignal.any([signal, chunkAbort.signal]);
@@ -887,7 +886,7 @@ index d59fca7..5591e6d 100644
 -              upload2.status = Status.CANCELLED;
 -              reject(new UploadCancelledError(error));
 -              return;
-+          if (tempUrl) {
++          if (tempUrl && phase !== "assembling") {
 +            try {
 +              await axios__default.default.request({ method: "DELETE", url: tempUrl, headers });
 +            } catch (cleanupError) {
@@ -921,7 +920,7 @@ index d59fca7..5591e6d 100644
    }
    /**
     * Create modification time headers if valid value is available.
-@@ -1066,6 +1228,7 @@ async function openConflictPicker(dirname, conflicts, content, options) {
+@@ -1066,6 +1227,7 @@ async function openConflictPicker(dirname, conflicts, content, options) {
            dirname,
            conflicts,
            content,
@@ -929,7 +928,7 @@ index d59fca7..5591e6d 100644
            recursiveUpload: options?.recursive === true
          },
          on: {
-@@ -1118,7 +1281,7 @@ function uploadConflictHandler(contentsCallback) {
+@@ -1118,7 +1280,7 @@ function uploadConflictHandler(contentsCallback) {
        const content = await contentsCallback(path2).catch(() => []);
        const conflicts = getConflicts(nodes, content);
        if (conflicts.length > 0) {
@@ -938,7 +937,7 @@ index d59fca7..5591e6d 100644
          nodes = [
            ...nodes.filter((node) => !conflicts.includes(node)),
            ...selected,
-@@ -1137,7 +1300,7 @@ function uploadConflictHandler(contentsCallback) {
+@@ -1137,7 +1299,7 @@ function uploadConflictHandler(contentsCallback) {
            }
            let newName = await showInvalidFilenameDialog(error);
            if (newName !== false) {
@@ -947,7 +946,7 @@ index d59fca7..5591e6d 100644
              Object.defineProperty(file, "name", { value: newName });
              filesToUpload.push(file);
            }
-@@ -1423,10 +1586,7 @@ const _sfc_main = Vue.defineComponent({
+@@ -1423,10 +1585,7 @@ const _sfc_main = Vue.defineComponent({
        return this.queue.some((upload2) => upload2.status !== Status.CANCELLED);
      },
      isOnlyAssembling() {
@@ -959,7 +958,7 @@ index d59fca7..5591e6d 100644
      },
      isPaused() {
        return this.uploadManager.info?.status === UploaderStatus.PAUSED;
-@@ -1516,8 +1676,10 @@ const _sfc_main = Vue.defineComponent({
+@@ -1516,8 +1675,10 @@ const _sfc_main = Vue.defineComponent({
      async onPick() {
        const input = this.$refs.input;
        const files2 = input.files ? Array.from(input.files) : [];
@@ -972,7 +971,7 @@ index d59fca7..5591e6d 100644
          logger.debug("Error while uploading", { error });
        } finally {
 diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-SPoS3_zU.mjs b/node_modules/@nextcloud/upload/dist/chunks/index-SPoS3_zU.mjs
-index 6b160e7..a5827f3 100644
+index 6b160e7..ef93ac3 100644
 --- a/node_modules/@nextcloud/upload/dist/chunks/index-SPoS3_zU.mjs
 +++ b/node_modules/@nextcloud/upload/dist/chunks/index-SPoS3_zU.mjs
 @@ -73,10 +73,11 @@ async function uploadData(url, uploadData2, uploadOptions) {
@@ -1515,7 +1514,7 @@ index 6b160e7..a5827f3 100644
        }
      });
    }
-@@ -832,170 +992,172 @@ class Uploader {
+@@ -832,170 +992,171 @@ class Uploader {
     * @param {string} root the root folder to upload to
     * @param retries number of retries
     */
@@ -1607,11 +1606,10 @@ index 6b160e7..a5827f3 100644
 +        this.updateStats();
 +        const fileHeaders = { ...headers, ...this._mtimeHeader(file) };
 +        if (chunked) {
-+          await enqueueUploadRequest(this._jobQueue, signal, () => {
++          tempUrl = await enqueueUploadRequest(this._jobQueue, signal, () => {
 +            signal.throwIfAborted();
 +            report("uploading");
-+            tempUrl = getChunkWorkspaceUrl(this._isPublic);
-+            return initChunkWorkspace(tempUrl, encodedDestinationFile, retries, { ...headers }, signal);
++            return initChunkWorkspace(getChunkWorkspaceUrl(this._isPublic), encodedDestinationFile, retries, { ...headers }, signal);
 +          });
 +          const chunkAbort = new AbortController();
 +          const chunkSignal = AbortSignal.any([signal, chunkAbort.signal]);
@@ -1801,7 +1799,7 @@ index 6b160e7..a5827f3 100644
 -              upload2.status = Status.CANCELLED;
 -              reject(new UploadCancelledError(error));
 -              return;
-+          if (tempUrl) {
++          if (tempUrl && phase !== "assembling") {
 +            try {
 +              await axios.request({ method: "DELETE", url: tempUrl, headers });
 +            } catch (cleanupError) {
@@ -1835,7 +1833,7 @@ index 6b160e7..a5827f3 100644
    }
    /**
     * Create modification time headers if valid value is available.
-@@ -1052,6 +1214,7 @@ async function openConflictPicker(dirname, conflicts, content, options) {
+@@ -1052,6 +1213,7 @@ async function openConflictPicker(dirname, conflicts, content, options) {
            dirname,
            conflicts,
            content,
@@ -1843,7 +1841,7 @@ index 6b160e7..a5827f3 100644
            recursiveUpload: options?.recursive === true
          },
          on: {
-@@ -1104,7 +1267,7 @@ function uploadConflictHandler(contentsCallback) {
+@@ -1104,7 +1266,7 @@ function uploadConflictHandler(contentsCallback) {
        const content = await contentsCallback(path).catch(() => []);
        const conflicts = getConflicts(nodes, content);
        if (conflicts.length > 0) {
@@ -1852,7 +1850,7 @@ index 6b160e7..a5827f3 100644
          nodes = [
            ...nodes.filter((node) => !conflicts.includes(node)),
            ...selected,
-@@ -1123,7 +1286,7 @@ function uploadConflictHandler(contentsCallback) {
+@@ -1123,7 +1285,7 @@ function uploadConflictHandler(contentsCallback) {
            }
            let newName = await showInvalidFilenameDialog(error);
            if (newName !== false) {
@@ -1861,7 +1859,7 @@ index 6b160e7..a5827f3 100644
              Object.defineProperty(file, "name", { value: newName });
              filesToUpload.push(file);
            }
-@@ -1409,10 +1572,7 @@ const _sfc_main = defineComponent({
+@@ -1409,10 +1571,7 @@ const _sfc_main = defineComponent({
        return this.queue.some((upload2) => upload2.status !== Status.CANCELLED);
      },
      isOnlyAssembling() {
@@ -1873,7 +1871,7 @@ index 6b160e7..a5827f3 100644
      },
      isPaused() {
        return this.uploadManager.info?.status === UploaderStatus.PAUSED;
-@@ -1502,8 +1662,10 @@ const _sfc_main = defineComponent({
+@@ -1502,8 +1661,10 @@ const _sfc_main = defineComponent({
      async onPick() {
        const input = this.$refs.input;
        const files = input.files ? Array.from(input.files) : [];
@@ -1886,10 +1884,10 @@ index 6b160e7..a5827f3 100644
          logger.debug("Error while uploading", { error });
        } finally {
 diff --git a/node_modules/@nextcloud/upload/dist/index.d.ts b/node_modules/@nextcloud/upload/dist/index.d.ts
-index 46f95bb..3ec4c8e 100644
+index 3731e87..3ec4c8e 100644
 --- a/node_modules/@nextcloud/upload/dist/index.d.ts
 +++ b/node_modules/@nextcloud/upload/dist/index.d.ts
-@@ -131,7 +131,22 @@ export declare class Eta extends TypedEventTarget<EtaEventsMap> {
+@@ -131,7 +131,22 @@
      get speedReadable(): string;
  }
 
@@ -1912,7 +1910,7 @@ index 46f95bb..3ec4c8e 100644
      pause: CustomEvent;
      reset: CustomEvent;
      resume: CustomEvent;
-@@ -327,6 +342,7 @@ export declare class Uploader {
+@@ -327,6 +342,7 @@
          status: UploaderStatus;
      };
      private updateStats;
@@ -1920,7 +1918,7 @@ index 46f95bb..3ec4c8e 100644
      addNotifier(notifier: (upload: Upload) => void): void;
      /**
       * Notify listeners of the upload completion
-@@ -380,7 +396,7 @@ export declare class Uploader {
+@@ -380,7 +396,7 @@
       * @param {string} root the root folder to upload to
       * @param retries number of retries
       */

@@ -316,25 +316,37 @@ for (const [variant, file] of Object.entries(variants)) {
 		assert.deepEqual(attempted, ['MKCOL', 'PUT', 'DELETE'])
 	})
 
-	test(`${variant} cleans up the same workspace when the MKCOL response is lost`, async () => {
-		let workspace
-		let cleaned
+	for (const [failedMethod, expected] of [['MKCOL', ['MKCOL']], ['MOVE', ['MKCOL', 'PUT', 'PUT', 'MOVE']]]) {
+		test(`${variant} preserves the workspace when the ${failedMethod} response is lost`, async () => {
+			const methods = []
+			const { uploader } = await makeUploader(file, {
+				chunkSize: 5 * 1024 * 1024,
+				request: async ({ method }) => {
+					methods.push(method)
+					if (method === failedMethod) throw new Error('Connection lost after request')
+					return { status: 201 }
+				},
+			})
+			const large = new File([new Uint8Array(6 * 1024 * 1024)], 'lost-response.zip')
+			await assert.rejects(uploader.upload(large.name, large), /Connection lost/)
+			assert.deepEqual(methods, expected)
+		})
+	}
+
+	test(`${variant} never uses a workspace rejected by a retried MKCOL`, async () => {
+		const methods = []
 		const { uploader } = await makeUploader(file, {
 			chunkSize: 5 * 1024 * 1024,
-			request: async ({ url, method, headers }) => {
-				if (method === 'MKCOL') {
-					workspace = url
-					throw new Error('Connection lost after request')
-				}
-				cleaned = { url, method, headers }
-				return { status: 204 }
+			request: async ({ method }) => {
+				methods.push(method)
+				if (method === 'MKCOL') throw Object.assign(new Error('Already exists'), { response: { status: 405 } })
+				return { status: 201 }
 			},
 		})
-		const large = new File([new Uint8Array(6 * 1024 * 1024)], 'lost-response.zip')
-		await assert.rejects(uploader.upload(large.name, large), /Connection lost/)
-		assert.deepEqual(cleaned && [cleaned.url, cleaned.method, cleaned.headers.Destination], [workspace, 'DELETE', undefined])
+		const large = new File([new Uint8Array(6 * 1024 * 1024)], 'retry.zip')
+		await assert.rejects(uploader.upload(large.name, large), /Already exists/)
+		assert.deepEqual(methods, ['MKCOL'])
 	})
-
 
 	test(`${variant} independently cancels a directory reader that never returns`, async () => {
 		const { promise: readerCalled, resolve: returnReadCallback } = Promise.withResolvers()
