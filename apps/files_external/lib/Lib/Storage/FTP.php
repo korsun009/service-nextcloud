@@ -117,12 +117,7 @@ class FTP extends Common {
 					return $item['type'] === 'cdir';
 				}));
 				if ($currentDir) {
-					[$modify] = explode('.', $currentDir['modify'] ?? '', 2);
-					$time = \DateTime::createFromFormat('YmdHis', $modify);
-					if ($time === false) {
-						throw new \Exception("Invalid date format for directory: $currentDir");
-					}
-					return $time->getTimestamp();
+					return $this->modificationTime($currentDir) ?? time();
 				} else {
 					Server::get(LoggerInterface::class)->warning("Unable to get last modified date for ftp folder ($path), folder contents doesn't include current folder");
 					return time();
@@ -239,6 +234,13 @@ class FTP extends Common {
 			throw new StorageNotAvailableException('Could not list FTP directory');
 		}
 		return $entries;
+	}
+
+	private function modificationTime(array $entry): ?int {
+		// RFC 3659 makes the Modify fact optional and allows fractional seconds.
+		[$modify] = explode('.', $entry['modify'] ?? '', 2);
+		$time = \DateTime::createFromFormat('YmdHis', $modify);
+		return $time === false ? null : $time->getTimestamp();
 	}
 
 	#[\Override]
@@ -386,10 +388,7 @@ class FTP extends Common {
 			$data = [];
 			$data['mimetype'] = $isDir ? FileInfo::MIMETYPE_FOLDER : $mimeTypeDetector->detectPath($name);
 
-			// strip fractional seconds
-			[$modify] = explode('.', $file['modify'], 2);
-			$mtime = \DateTime::createFromFormat('YmdGis', $modify);
-			$data['mtime'] = $mtime === false ? time() : $mtime->getTimestamp();
+			$data['mtime'] = $this->modificationTime($file) ?? time();
 			if ($isDir) {
 				$data['size'] = -1; //unknown
 			} elseif (isset($file['size'])) {
