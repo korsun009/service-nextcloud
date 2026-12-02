@@ -4,7 +4,7 @@
  */
 
 import type { IView } from '@nextcloud/files'
-import type { TriggeredActionContext } from '../utils/actionUtils.ts'
+import type { TriggeredActionContext, TriggeredBatchActionContext } from '../utils/actionUtils.ts'
 
 import axios from '@nextcloud/axios'
 import * as capabilities from '@nextcloud/capabilities'
@@ -441,11 +441,11 @@ describe('Delete action execute tests', () => {
 		expect(axios.delete).toBeCalledWith('https://cloud.domain.com/remote.php/dav/files/test/foobar.txt')
 	})
 
-	test('Delete action batch', async () => {
+	test.each(['menu', 'hotkey'] as const)('Delete action batch from %s', async (trigger) => {
 		vi.spyOn(axios, 'delete')
 		vi.spyOn(eventBus, 'emit')
 
-		const confirmMock = vi.fn()
+		const confirmMock = vi.fn().mockImplementation((a, b, c, resolve) => resolve(true))
 		window.OC = { dialogs: { confirmDestructive: confirmMock } }
 
 		const file1 = new File({
@@ -471,10 +471,10 @@ describe('Delete action execute tests', () => {
 			view,
 			folder: {} as Folder,
 			contents: [],
-		})
+			trigger,
+		} as TriggeredBatchActionContext)
 
-		// Not enough nodes to trigger a confirmation dialog
-		expect(confirmMock).toBeCalledTimes(0)
+		expect(confirmMock).toBeCalledTimes(trigger === 'hotkey' ? 1 : 0)
 
 		expect(exec).toStrictEqual([true, true])
 		expect(axios.delete).toBeCalledTimes(2)

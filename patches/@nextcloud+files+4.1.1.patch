@@ -1,0 +1,299 @@
+diff --git a/node_modules/@nextcloud/files/dist/upload/uploader/Upload.mjs b/node_modules/@nextcloud/files/dist/upload/uploader/Upload.mjs
+--- a/node_modules/@nextcloud/files/dist/upload/uploader/Upload.mjs
++++ b/node_modules/@nextcloud/files/dist/upload/uploader/Upload.mjs
+@@ -49,7 +49,14 @@
+    * Cancels the upload
+    */
+   cancel() {
++    if (this.status >= UploadStatus.ASSEMBLING) {
++      return;
++    }
++    const waiting = this.status === UploadStatus.INITIALIZED;
+     this.#abortController.abort();
++    if (waiting) {
++      this.dispatchTypedEvent("finished", new CustomEvent("finished", { detail: this }));
++    }
+   }
+   /**
+    * Get the children of this upload.
+diff --git a/node_modules/@nextcloud/files/dist/upload/uploader/Upload.d.ts b/node_modules/@nextcloud/files/dist/upload/uploader/Upload.d.ts
+--- a/node_modules/@nextcloud/files/dist/upload/uploader/Upload.d.ts
++++ b/node_modules/@nextcloud/files/dist/upload/uploader/Upload.d.ts
+@@ -30,6 +30,9 @@
+      * Whether the upload is chunked or not
+      */
+     readonly isChunked: boolean;
++    readonly isDirectory?: boolean;
++    readonly error?: Error;
++    readonly blocked?: boolean;
+     /**
+      * The total size of the upload in bytes
+      */
+diff --git a/node_modules/@nextcloud/files/dist/upload/uploader/UploadFile.mjs b/node_modules/@nextcloud/files/dist/upload/uploader/UploadFile.mjs
+--- a/node_modules/@nextcloud/files/dist/upload/uploader/UploadFile.mjs
++++ b/node_modules/@nextcloud/files/dist/upload/uploader/UploadFile.mjs
+@@ -41,24 +41,26 @@
+       throw new Error("Upload already started");
+     }
+     this.startTime = Date.now();
+-    this.#file = await getFile(this.#fileHandle);
+-    this.totalBytes = this.#file.size;
+-    this.uploadedBytes = 0;
+     this.status = UploadStatus.SCHEDULED;
+     try {
++      this.#file = await getFile(this.#fileHandle);
++      this.totalBytes = this.#file.size;
++      this.uploadedBytes = 0;
++      this.signal.throwIfAborted();
+       if (this.isChunked) {
+         this.numberOfChunks = Math.ceil(this.totalBytes / getMaxChunksSize(this.totalBytes));
+         await this.#uploadChunked(queue);
+       } else {
+-        queue.add(() => this.#upload());
++        await queue.add(() => this.#upload());
+       }
++      this.status = UploadStatus.FINISHED;
+     } catch (error) {
+-      this.cancel();
+-      if (error instanceof UploadCancelledError || error instanceof UploadFailedError) {
+-        throw error;
+-      }
+-      this.status = UploadStatus.FAILED;
+-      throw new UploadFailedError(error);
++      const cancelled = error instanceof UploadCancelledError || isRequestAborted(error);
++      this.status = cancelled ? UploadStatus.CANCELLED : UploadStatus.FAILED;
++      this.error = cancelled || error instanceof UploadFailedError ? error : new UploadFailedError(error);
++      throw this.error;
++    } finally {
++      this.dispatchTypedEvent("finished", new CustomEvent("finished", { detail: this }));
+     }
+   }
+   /**
+@@ -67,17 +69,8 @@
+   async #upload() {
+     this.status = UploadStatus.UPLOADING;
+     const chunk = await getChunk(this.#file, 0, this.#file.size);
+-    try {
+-      await this.#uploadChunk(chunk, encodeUrl(this.source));
+-      this.uploadedBytes = this.totalBytes;
+-      this.status = UploadStatus.FINISHED;
+-    } catch (error) {
+-      if (!(error instanceof UploadCancelledError)) {
+-        throw error;
+-      }
+-    } finally {
+-      this.dispatchTypedEvent("finished", new CustomEvent("finished", { detail: this }));
+-    }
++    await this.#uploadChunk(chunk, encodeUrl(this.source));
++    this.uploadedBytes = this.totalBytes;
+   }
+   /**
+    * Internal implementation of the upload process for chunked uploads.
+@@ -92,43 +85,30 @@
+     const chunkSize = Math.floor(this.totalBytes / this.numberOfChunks);
+     for (let i = 0; i < this.numberOfChunks; i++) {
+       const offsetStart = i * chunkSize;
+-      const chunk = await getChunk(
+-        this.#file,
+-        offsetStart,
+-        i === this.numberOfChunks - 1 ? this.totalBytes - offsetStart : chunkSize
+-        // all other chunks = chunkSize
+-      );
+       promises.push(queue.add(async () => {
++        this.signal.throwIfAborted();
++        const length = i === this.numberOfChunks - 1 ? this.totalBytes - offsetStart : chunkSize;
++        const chunk = await getChunk(this.#file, offsetStart, length);
+         await this.#uploadChunk(chunk, join(temporaryUrl, String(i)));
+       }));
+     }
+-    this.status = UploadStatus.UPLOADING;
+-    queue.add(async () => {
+-      try {
+-        await Promise.all(promises);
+-        this.status = UploadStatus.ASSEMBLING;
+-        await axios.request({
+-          method: "MOVE",
+-          url: `${temporaryUrl}/.file`,
+-          headers: {
+-            ...this.options.headers,
+-            ...getMtimeHeader(this.#file),
+-            "OC-Total-Length": this.totalBytes,
+-            Destination: destination
+-          }
+-        });
+-        this.status = UploadStatus.FINISHED;
+-      } catch (error) {
+-        this.cancel();
+-        if (isRequestAborted(error)) {
+-          this.status = UploadStatus.CANCELLED;
+-          throw new UploadCancelledError(error);
++    const chunks = await Promise.allSettled(promises);
++    const failed = chunks.find((chunk) => chunk.status === "rejected");
++    if (failed) throw failed.reason;
++    await queue.add(async () => {
++      this.signal.throwIfAborted();
++      this.status = UploadStatus.ASSEMBLING;
++      this.dispatchTypedEvent("progress", new CustomEvent("progress", { detail: this }));
++      await axios.request({
++        method: "MOVE",
++        url: temporaryUrl + "/.file",
++        headers: {
++          ...this.options.headers,
++          ...getMtimeHeader(this.#file),
++          "OC-Total-Length": this.totalBytes,
++          Destination: destination
+         }
+-        this.status = UploadStatus.FAILED;
+-        throw new UploadFailedError(error);
+-      } finally {
+-        this.dispatchTypedEvent("finished", new CustomEvent("finished", { detail: this }));
+-      }
++      });
+     });
+   }
+   /**
+@@ -170,10 +150,8 @@
+       this.dispatchTypedEvent("progress", new CustomEvent("progress", { detail: this }));
+     } catch (error) {
+       if (isRequestAborted(error)) {
+-        this.status = UploadStatus.CANCELLED;
+         throw new UploadCancelledError(error);
+       }
+-      this.status = UploadStatus.FAILED;
+       throw new UploadFailedError(error);
+     }
+   }
+diff --git a/node_modules/@nextcloud/files/dist/upload/uploader/UploadFileTree.mjs b/node_modules/@nextcloud/files/dist/upload/uploader/UploadFileTree.mjs
+--- a/node_modules/@nextcloud/files/dist/upload/uploader/UploadFileTree.mjs
++++ b/node_modules/@nextcloud/files/dist/upload/uploader/UploadFileTree.mjs
+@@ -35,6 +35,9 @@
+         this.status = UploadStatus.CANCELLED;
+       }
+     });
++  }
++  get isDirectory() {
++    return true;
+   }
+   get isChunked() {
+     return false;
+@@ -89,51 +92,57 @@
+     this.startTime = Date.now();
+     this.uploadedBytes = 0;
+     this.status = UploadStatus.UPLOADING;
+-    await this.#createDirectory(queue);
+-    if (this.needConflictResolution && this.options.callback) {
+-      const nodes = await this.options.callback(
+-        this.#directory.children.map((node) => basename(node.name)),
+-        this.source
+-      );
+-      if (nodes === false) {
+-        this.cancel();
+-        return;
+-      }
+-      for (const childUpload of this.#children) {
+-        const originalName = basename(childUpload.source);
+-        const newName = nodes[originalName];
+-        if (newName === void 0) {
+-          childUpload.cancel();
+-        } else if (newName !== originalName) {
+-          childUpload.rebase(concatUrl(this.source, newName));
++    try {
++      await this.#createDirectory(queue);
++      this.signal.throwIfAborted();
++      if (this.needConflictResolution && this.options.callback) {
++        const nodes = await this.options.callback(
++          this.#directory.children.map((node) => basename(node.name)),
++          this.source
++        );
++        if (nodes === false) {
++          this.cancel();
++          return;
++        }
++        for (const childUpload of this.#children) {
++          const originalName = basename(childUpload.source);
++          const newName = nodes[originalName];
++          if (newName === void 0) {
++            childUpload.cancel();
++          } else if (newName !== originalName) {
++            childUpload.rebase(concatUrl(this.source, newName));
++          }
+         }
+       }
+-    }
+-    const uploads = [];
+-    for (const upload of this.#children) {
+-      if (upload.signal.aborted) {
+-        continue;
++      const uploads = [];
++      for (const upload of this.#children) {
++        if (upload.signal.aborted) {
++          continue;
++        }
++        if (upload instanceof UploadFileTree) {
++          upload.needConflictResolution = this.needConflictResolution;
++        }
++        uploads.push(upload.start(queue));
+       }
+-      if (upload instanceof UploadFileTree) {
+-        upload.needConflictResolution = this.needConflictResolution;
+-      }
+-      uploads.push(upload.start(queue));
+-    }
+-    try {
+-      await Promise.all(uploads);
++      const results = await Promise.allSettled(uploads);
++      const failure = results.find((result) => result.status === "rejected" && !(result.reason instanceof UploadCancelledError));
++      if (failure) throw failure.reason;
++      this.signal.throwIfAborted();
+       this.status = UploadStatus.FINISHED;
+     } catch (error) {
+-      this.cancel();
+-      if (isRequestAborted(error)) {
+-        this.status = UploadStatus.CANCELLED;
+-        throw new UploadCancelledError(error);
+-      } else if (error instanceof UploadCancelledError) {
+-        this.status = UploadStatus.CANCELLED;
+-        throw error;
+-      } else if (error instanceof UploadFailedError) {
+-        this.status = UploadStatus.FAILED;
+-        throw error;
+-      }
++      const cancelled = isRequestAborted(error) || error instanceof UploadCancelledError;
++      this.status = cancelled ? UploadStatus.CANCELLED : UploadStatus.FAILED;
++      this.error = cancelled ? new UploadCancelledError(error) : new UploadFailedError(error);
++      // A failure before children start blocks only this subtree.
++      const stopPending = (child) => {
++        if (child.status !== UploadStatus.INITIALIZED) return;
++        for (const nested of child.children) stopPending(nested);
++        child.blocked = !cancelled;
++        child.error = this.error;
++        child.cancel();
++      };
++      this.#children.forEach(stopPending);
++      throw this.error;
+     } finally {
+       this.dispatchTypedEvent("finished", new CustomEvent("finished", { detail: this }));
+     }
+@@ -154,10 +163,7 @@
+         });
+         return;
+       } catch (error) {
+-        if (isRequestAborted(error)) {
+-          this.cancel();
+-          return;
+-        }
++        if (!isAxiosError(error) || error.response?.status !== 404) throw error;
+       }
+       try {
+         await axios.request({
+diff --git a/node_modules/@nextcloud/files/dist/upload/uploader/Uploader.mjs b/node_modules/@nextcloud/files/dist/upload/uploader/Uploader.mjs
+--- a/node_modules/@nextcloud/files/dist/upload/uploader/Uploader.mjs
++++ b/node_modules/@nextcloud/files/dist/upload/uploader/Uploader.mjs
+@@ -305,6 +305,7 @@
+     ];
+     if (this.#uploadQueue.every((upload) => finalStates.includes(upload.status))) {
+       await this.#jobQueue.onIdle();
++      if (this.#uploadQueue.length === 0 || !this.#uploadQueue.every((item) => finalStates.includes(item.status))) return;
+       this.dispatchTypedEvent("finished", new CustomEvent("finished"));
+       this.reset();
+     }

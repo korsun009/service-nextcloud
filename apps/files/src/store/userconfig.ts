@@ -18,6 +18,10 @@ const initialUserConfig = loadState<UserConfig>('files', 'config', {
 	default_view: 'files',
 	folder_tree: true,
 	grid_view: false,
+	operations_beta: false,
+	operations_beta_default: false,
+	select_on_click: false,
+	select_on_click_default: false,
 	show_files_extensions: true,
 	show_hidden: false,
 	show_mime_column: true,
@@ -27,6 +31,8 @@ const initialUserConfig = loadState<UserConfig>('files', 'config', {
 	show_dialog_deletion: false,
 	show_dialog_file_extension: true,
 })
+
+type InterfaceSettings = Pick<UserConfig, 'select_on_click' | 'select_on_click_default' | 'operations_beta' | 'operations_beta_default'>
 
 export const useUserConfigStore = defineStore('userconfig', () => {
 	const userConfig = ref<UserConfig>({ ...initialUserConfig })
@@ -39,6 +45,21 @@ export const useUserConfigStore = defineStore('userconfig', () => {
 	 */
 	function onUpdate<Key extends string>(key: Key, value: UserConfig[Key]): void {
 		userConfig.value[key] = value
+	}
+
+	/**
+	 * Load the server defaults and the effective modes for this user.
+	 */
+	async function refreshInterfaceSettings(): Promise<void> {
+		if (getCurrentUser() === null) {
+			return
+		}
+
+		const { data } = await axios.get<{ data: InterfaceSettings }>(generateUrl('/apps/files/api/v1/configs'))
+		userConfig.value.select_on_click = data.data.select_on_click
+		userConfig.value.select_on_click_default = data.data.select_on_click_default
+		userConfig.value.operations_beta = data.data.operations_beta
+		userConfig.value.operations_beta_default = data.data.operations_beta_default
 	}
 
 	/**
@@ -63,5 +84,6 @@ export const useUserConfigStore = defineStore('userconfig', () => {
 	return {
 		userConfig,
 		update,
+		refreshInterfaceSettings,
 	}
 })

@@ -39,6 +39,16 @@ class UserConfig {
 			'allowed' => [true, false],
 		],
 		[
+			'key' => OperationDisplaySettings::PERSONAL_KEY,
+			'default' => false,
+			'allowed' => [true, false],
+		],
+		[
+			'key' => ClickSettings::PERSONAL_KEY,
+			'default' => false,
+			'allowed' => [true, false],
+		],
+		[
 			// Whether to show the "confirm file deletion" warning
 			'key' => 'show_dialog_deletion',
 			'default' => false,
@@ -86,6 +96,8 @@ class UserConfig {
 	public function __construct(
 		protected IConfig $config,
 		IUserSession $userSession,
+		private ClickSettings $clickSettings,
+		private OperationDisplaySettings $operationDisplaySettings,
 	) {
 		$this->user = $userSession->getUser();
 	}
@@ -113,21 +125,6 @@ class UserConfig {
 			}
 		}
 		return [];
-	}
-
-	/**
-	 * Get the default config value for a given key
-	 *
-	 * @param string $key a valid config key
-	 * @return string|bool
-	 */
-	private function getDefaultConfigValue(string $key) {
-		foreach (self::ALLOWED_CONFIGS as $config) {
-			if ($config['key'] === $key) {
-				return $config['default'];
-			}
-		}
-		return '';
 	}
 
 	/**
@@ -171,15 +168,21 @@ class UserConfig {
 		}
 
 		$userId = $this->user->getUID();
-		$userConfigs = array_map(function (string $key) use ($userId) {
-			$value = $this->config->getUserValue($userId, Application::APP_ID, $key, $this->getDefaultConfigValue($key));
-			// If the default is expected to be a boolean, we need to cast the value
-			if (is_bool($this->getDefaultConfigValue($key)) && is_string($value)) {
-				return $value === '1';
-			}
-			return $value;
-		}, $this->getAllowedConfigKeys());
-
-		return array_combine($this->getAllowedConfigKeys(), $userConfigs);
+		$clickDefault = $this->clickSettings->getDefault();
+		$operationDisplayDefault = $this->operationDisplaySettings->getDefault();
+		$userConfigs = [
+			ClickSettings::DEFAULT_KEY => $clickDefault,
+			OperationDisplaySettings::DEFAULT_KEY => $operationDisplayDefault,
+		];
+		$serverDefaults = [
+			ClickSettings::PERSONAL_KEY => $clickDefault,
+			OperationDisplaySettings::PERSONAL_KEY => $operationDisplayDefault,
+		];
+		foreach (self::ALLOWED_CONFIGS as ['key' => $key, 'default' => $default]) {
+			$default = $serverDefaults[$key] ?? $default;
+			$value = $this->config->getUserValue($userId, Application::APP_ID, $key, $default);
+			$userConfigs[$key] = is_bool($default) && is_string($value) ? $value === '1' : $value;
+		}
+		return $userConfigs;
 	}
 }
