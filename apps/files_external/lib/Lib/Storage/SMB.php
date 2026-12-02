@@ -300,27 +300,27 @@ class SMB extends Common implements INotifyStorage {
 		if ($this->isRootDir($source) || $this->isRootDir($target)) {
 			return false;
 		}
-		if ($this->caseSensitive === false
-			&& mb_strtolower($target) === mb_strtolower($source)
-		) {
-			// Forbid changing case only on case-insensitive file system
-			return false;
-		}
-
+		$sameFoldedPath = mb_strtolower($source) === mb_strtolower($target);
 		$absoluteSource = $this->buildPath($source);
 		$absoluteTarget = $this->buildPath($target);
 		try {
-			$result = $this->share->rename($absoluteSource, $absoluteTarget);
-		} catch (AlreadyExistsException $e) {
-			if ($retry) {
-				$this->remove($target);
-				$result = $this->share->rename($absoluteSource, $absoluteTarget);
-			} else {
-				$this->logger->warning($e->getMessage(), ['exception' => $e]);
-				return false;
+			if (!$this->caseSensitive && $sameFoldedPath) {
+				if ($source === $target || dirname($source) !== dirname($target)) {
+					return false;
+				}
+				// A share can contain case-sensitive subdirectories. Protect an exact
+				// target even when it would be hidden from the normal file listing.
+				$name = basename($target);
+				foreach ($this->share->dir(dirname($absoluteTarget)) as $sibling) {
+					if ($sibling->getName() === $name) {
+						return false;
+					}
+				}
 			}
-		} catch (InvalidArgumentException $e) {
-			if ($retry) {
+			$result = $this->share->rename($absoluteSource, $absoluteTarget);
+		} catch (AlreadyExistsException|InvalidArgumentException $e) {
+			// Removing a differently cased alias here could unlink the source.
+			if ($retry && !$sameFoldedPath) {
 				$this->remove($target);
 				$result = $this->share->rename($absoluteSource, $absoluteTarget);
 			} else {

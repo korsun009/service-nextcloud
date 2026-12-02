@@ -1012,8 +1012,9 @@ class FileTest extends TestCase {
 
 		/** @var View&MockObject */
 		$view = $this->getMockBuilder(View::class)
-			->onlyMethods(['fopen'])
+			->onlyMethods(['fopen', 'file_exists'])
 			->getMock();
+		$view->method('file_exists')->willReturn(true);
 		$view->expects($this->atLeastOnce())
 			->method('fopen')
 			->willReturn(false);
@@ -1026,6 +1027,31 @@ class FileTest extends TestCase {
 		$file = new File($view, $info);
 
 		$file->get();
+	}
+
+	public static function missingFromStorageCases(): array {
+		return [
+			'parent confirms absence' => [['other.txt'], \Sabre\DAV\Exception\NotFound::class],
+			'parent still lists the file' => [['test.txt'], \Sabre\DAV\Exception\ServiceUnavailable::class],
+			'parent listing unavailable' => [null, \Sabre\DAV\Exception\ServiceUnavailable::class],
+		];
+	}
+
+	#[\PHPUnit\Framework\Attributes\DataProvider('missingFromStorageCases')]
+	public function testGetWhenCachedFileIsMissing(?array $listing, string $expectedException): void {
+		$view = $this->getMockBuilder(View::class)
+			->onlyMethods(['fopen', 'file_exists', 'opendir'])
+			->getMock();
+		$view->method('fopen')->willReturn(false);
+		$view->method('file_exists')->willReturn(false);
+		$parent = $listing === null ? false : \Icewind\Streams\IteratorDirectory::wrap($listing);
+		$view->expects($this->once())->method('opendir')->with('folder')->willReturn($parent);
+		$info = new \OC\Files\FileInfo('/folder/test.txt', $this->getMockStorage(), null, [
+			'permissions' => Constants::PERMISSION_ALL,
+			'type' => FileInfo::TYPE_FILE,
+		], null);
+		$this->expectException($expectedException);
+		(new File($view, $info))->get();
 	}
 
 	public function testGetFopenThrows(): void {

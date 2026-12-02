@@ -501,6 +501,11 @@ class File extends Node implements IFile {
 				if ($this->fileView->file_exists($path)) {
 					throw new ServiceUnavailable($this->l10n->t('Could not open file: %1$s (%2$d), file does seem to exist', [$path, $this->info->getId()]));
 				} else {
+					// A second mount may still have the deleted entry in its file cache.
+					// Only report it gone if the parent storage can confirm the listing.
+					if ($this->isAbsentFromParent($path)) {
+						throw new NotFound();
+					}
 					throw new ServiceUnavailable($this->l10n->t('Could not open file: %1$s (%2$d), file doesn\'t seem to exist', [$path, $this->info->getId()]));
 				}
 			}
@@ -531,6 +536,33 @@ class File extends Node implements IFile {
 		} catch (LockedException $e) {
 			throw new FileLocked($e->getMessage(), $e->getCode(), $e);
 		}
+	}
+
+	/**
+	 * Confirm absence without modifying the cache or treating an unavailable
+	 * directory as an empty one.
+	 */
+	private function isAbsentFromParent(string $path): bool {
+		try {
+			$parent = $this->fileView->opendir(dirname($path));
+		} catch (\Exception $e) {
+			// A folder can deny enumeration while allowing access to individual files.
+			return false;
+		}
+		if (!is_resource($parent)) {
+			return false;
+		}
+		$name = basename($path);
+		try {
+			while (($entry = readdir($parent)) !== false) {
+				if ($entry === $name) {
+					return false;
+				}
+			}
+		} finally {
+			closedir($parent);
+		}
+		return true;
 	}
 
 	/**
