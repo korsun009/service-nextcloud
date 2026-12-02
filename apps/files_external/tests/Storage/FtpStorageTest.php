@@ -24,7 +24,7 @@ class FtpStorageTest extends TestCase {
 	private function connection(): FtpConnection&MockObject {
 		return $this->getMockBuilder(DisconnectedFtpConnection::class)
 			->disableOriginalConstructor()
-			->onlyMethods(['nlist', 'mlsd', 'rename', 'delete', 'fput'])
+			->onlyMethods(['nlist', 'mlsd', 'mdtm', 'chdir', 'rename', 'delete', 'fput'])
 			->getMock();
 	}
 
@@ -72,6 +72,27 @@ class FtpStorageTest extends TestCase {
 		$connection->expects($this->once())->method('mlsd')->willReturn(false);
 		$this->expectException(StorageNotAvailableException::class);
 		iterator_to_array($this->storage($connection)->getDirectoryContent('unavailable'));
+	}
+
+	public function testFolderListingAcceptsMissingModificationTime(): void {
+		$connection = $this->connection();
+		$connection->expects($this->once())->method('mlsd')->willReturn([['type' => 'dir', 'name' => 'sub']]);
+		$before = time();
+		[$child] = iterator_to_array($this->storage($connection)->getDirectoryContent('parent'));
+		$this->assertSame('sub', $child['name']);
+		$this->assertGreaterThanOrEqual($before, $child['mtime']);
+		$this->assertLessThanOrEqual(time(), $child['mtime']);
+	}
+
+	public function testCurrentDirectoryAcceptsMissingModificationTime(): void {
+		$connection = $this->connection();
+		$connection->expects($this->once())->method('mdtm')->willReturn(-1);
+		$connection->method('chdir')->willReturn(true);
+		$connection->expects($this->once())->method('mlsd')->willReturn([['type' => 'cdir', 'name' => '.']]);
+		$before = time();
+		$mtime = $this->storage($connection)->filemtime('parent');
+		$this->assertGreaterThanOrEqual($before, $mtime);
+		$this->assertLessThanOrEqual(time(), $mtime);
 	}
 
 	public function testFailedRenamePreservesBothNames(): void {
