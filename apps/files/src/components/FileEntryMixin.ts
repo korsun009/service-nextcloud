@@ -124,7 +124,7 @@ export default defineComponent({
 		},
 
 		isRenaming() {
-			return this.renamingStore.renamingNode === this.source
+			return this.renamingStore.isRenamingNode(this.source)
 		},
 		isRenamingSmallScreen() {
 			return this.isRenaming && this.isNarrow

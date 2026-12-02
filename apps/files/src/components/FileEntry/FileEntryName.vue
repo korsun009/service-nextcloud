@@ -106,7 +106,7 @@ export default defineComponent({
 
 	computed: {
 		isRenaming() {
-			return this.renamingStore.renamingNode === this.source
+			return this.renamingStore.isRenamingNode(this.source)
 		},
 
 		isRenamingSmallScreen() {

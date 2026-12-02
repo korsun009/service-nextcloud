@@ -35,6 +35,17 @@ beforeEach(() => {
 	setActivePinia(createPinia())
 })
 
+test('keeps the editor on a refreshed row with the same path and file ID', () => {
+	const store = useRenamingStore()
+	const original = file('before.txt')
+	emit('files:node:rename', original)
+	expect(store.isRenamingNode(file('before.txt'))).toBe(true)
+	expect(store.isRenamingNode(file('before.txt', 43))).toBe(false)
+	expect(store.isRenamingNode(file('elsewhere.txt'))).toBe(false)
+	store.$reset()
+	expect(store.isRenamingNode(original)).toBe(false)
+})
+
 test('releases the editor and old selection on admission while another file can be renamed', async () => {
 	const store = useRenamingStore()
 	const selection = useSelectionStore()

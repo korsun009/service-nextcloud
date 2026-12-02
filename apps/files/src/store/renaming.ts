@@ -34,6 +34,11 @@ export const useRenamingStore = defineStore('renaming', () => {
 	 */
 	const pendingSources = new Set<string>()
 
+	function isRenamingNode(node: INode): boolean {
+		const editing = renamingNode.value
+		return editing === node || (!!editing?.fileid && editing.fileid === node.fileid && editing.source === node.source)
+	}
+
 	/**
 	 * Execute the renaming.
 	 * This will rename the node set as `renamingNode` to the configured new name `newName`.
@@ -166,6 +171,7 @@ export const useRenamingStore = defineStore('renaming', () => {
 		$reset,
 
 		newNodeName,
+		isRenamingNode,
 		rename,
 		renamingNode,
 	}
