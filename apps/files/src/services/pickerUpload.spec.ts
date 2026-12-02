@@ -40,11 +40,36 @@ function picker() {
 
 afterEach(() => vi.restoreAllMocks())
 
+const existingCollection = {
+	status: 207,
+	data: '<d:multistatus xmlns:d="DAV:"><d:response><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>',
+}
+
+test('preserves reserved characters in nested upload destinations', async () => {
+	const { uploader } = picker()
+	const parent = 'Отчёты #? 100%'
+	const child = '?#% каталог'
+	const file = '#?%.txt'
+	const base = 'https://cloud.example.test/remote.php/dav/files/test'
+	const folderUrl = [base, encodeURIComponent(parent), encodeURIComponent(child)].join('/')
+	const head = vi.spyOn(axios, 'head').mockRejectedValue({ isAxiosError: true, response: { status: 404 } })
+	const request = vi.spyOn(axios, 'request').mockResolvedValue({} as never)
+	await uploader.batchUpload(parent, [pickerFile(child + '/' + file)])
+	expect(head.mock.calls.map(([url]) => url)).toContain(folderUrl)
+	expect(request.mock.calls.map(([options]) => [options.method, options.url])).toEqual(expect.arrayContaining([
+		['MKCOL', folderUrl],
+		['PUT', folderUrl + '/' + encodeURIComponent(file)],
+	]))
+})
+
 test('picker keeps the sibling transfer running and reports the folder result only after it finishes', async () => {
 	const { uploader, batches } = picker()
 	const slow = Promise.withResolvers<void>()
 	vi.spyOn(axios, 'head').mockResolvedValue({} as never)
 	const requests = vi.spyOn(axios, 'request').mockImplementation(async (options) => {
+		if (options.method === 'PROPFIND') {
+			return existingCollection as never
+		}
 		if (options.url?.endsWith('/failed.txt')) {
 			throw new Error('Rejected by storage')
 		}
@@ -56,7 +81,7 @@ test('picker keeps the sibling transfer running and reports the folder result on
 	const transfer = uploader.batchUpload('', [pickerFile('album/failed.txt'), pickerFile('album/slow.txt')])
 	const result = expect(transfer).rejects.toThrow()
 	try {
-		await vi.waitFor(() => expect(requests).toHaveBeenCalledTimes(2))
+		await vi.waitFor(() => expect(requests.mock.calls.filter(([options]) => options.method === 'PUT')).toHaveLength(2))
 		expect(batches.value[0].completed.value).toBe(false)
 		expect(finished).not.toHaveBeenCalled()
 	} finally {
@@ -79,9 +104,9 @@ test('inaccessible directory blocks its children while independent top-level fil
 		}
 		return {} as never
 	})
-	const requests = vi.spyOn(axios, 'request').mockResolvedValue({} as never)
+	const requests = vi.spyOn(axios, 'request').mockImplementation(async (options) => (options.method === 'PROPFIND' ? existingCollection : {}) as never)
 	await expect(uploader.batchUpload('', [pickerFile('denied/nested/a'), pickerFile('ok')])).rejects.toThrow()
-	expect(requests.mock.calls.map(([request]) => request.url)).toEqual([expect.stringMatching(/\/ok$/)])
+	expect(requests.mock.calls.filter(([request]) => request.method === 'PUT').map(([request]) => request.url)).toEqual([expect.stringMatching(/\/ok$/)])
 	expect(batches.value[0].entries.value).toEqual(expect.arrayContaining([
 		expect.objectContaining({ path: 'denied', kind: 'directory', status: 'failed' }),
 		expect.objectContaining({ path: 'denied/nested/a', status: 'blocked' }),
