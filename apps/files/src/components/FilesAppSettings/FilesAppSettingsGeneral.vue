@@ -100,9 +100,6 @@ async function saveOperationDisplay(mode: 'classic' | 'beta') {
 				? t('files', 'Server default: New operation display (beta)')
 				: t('files', 'Server default: Classic operation display') }}
 		</p>
-		<p class="hint">
-			{{ t('files', 'The beta panel currently covers uploads.') }}
-		</p>
 		<NcRadioGroup
 			v-model="store.userConfig.default_view"
 			:label="t('files', 'Default view')"

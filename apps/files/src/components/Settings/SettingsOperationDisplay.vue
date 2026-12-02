@@ -84,7 +84,7 @@ async function applyDefault() {
 <template>
 	<NcSettingsSection
 		:name="t('files', 'File operation display')"
-		:description="t('files', 'The server default applies to users without a personal choice. The beta panel currently covers uploads.')">
+		:description="t('files', 'Users can choose their own display in Files settings.')">
 		<NcRadioGroup
 			:model-value="beta ? 'beta' : 'classic'"
 			:label="t('files', 'Default operation display')"
