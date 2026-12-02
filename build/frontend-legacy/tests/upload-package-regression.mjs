@@ -55,7 +55,7 @@ async function makeUploader(file, { request = async () => ({}), chunkSize = 0, c
 	const generateRemoteUrl = (path) => 'https://fixture.test/remote.php/' + path
 	const fakeWindow = { FileSystemDirectoryEntry: TestDirectoryEntry, OC: { appConfig: { files: { max_chunk_size: chunkSize } } } }
 	const { Uploader, Upload, Status, chunkSizeFor, pickerComputed } = vm.runInNewContext(protocol + runtime + '\n;({ Uploader, Upload, Status, chunkSizeFor: getMaxChunksSize, pickerComputed: { ' + picker + '} })', {
-		File, Blob, AbortController, AbortSignal, Event, EventTarget, CustomEvent, URL, crypto, structuredClone,
+		File, Blob, AbortController, AbortSignal, Event, EventTarget, CustomEvent, URL, crypto, structuredClone, setTimeout,
 		PQueue, PCancelable, PQueue__default: { default: PQueue }, PCancelable__default: { default: PCancelable },
 		window: fakeWindow, basename: posix.basename, normalize: posix.normalize, encodePath,
 		paths: { basename: posix.basename, encodePath }, path: posix,
@@ -163,6 +163,40 @@ for (const [variant, file] of Object.entries(variants)) {
 		assert.equal(records.get('example/item-12.txt')?.status, 'failed')
 		assert.equal(records.get('example/item-124.txt')?.status, 'finished')
 		assert.equal(completes.length, 1)
+	})
+
+	test(`${variant} retries only temporarily unreadable files and continues other entries`, async () => {
+		const attempts = new Map()
+		const submitted = []
+		const { uploader, records } = await makeUploader(file, { request: async ({ url }) => { submitted.push(posix.basename(url)); return { status: 201 } } })
+		const handle = (name, reason, recover) => ({
+			name, fullPath: '/' + name, isFile: true, isDirectory: false,
+			file(resolve, reject) {
+				attempts.set(name, (attempts.get(name) ?? 0) + 1)
+				if (recover && attempts.get(name) === 2) resolve(new File(['ready'], name))
+				else reject(new DOMException('Unavailable', reason))
+			},
+		})
+		await assert.rejects(uploader.batchUpload('', [
+			handle('recovers', 'NotReadableError', true), handle('busy', 'NotReadableError', false),
+			handle('denied', 'NotAllowedError', false), new File(['ok'], 'sibling'),
+		]))
+		assert.deepEqual(Object.fromEntries(attempts), { recovers: 2, busy: 2, denied: 1 })
+		assert.deepEqual(submitted.sort(), ['recovers', 'sibling'])
+		assert.equal(records.get('busy').status, 'failed')
+		assert.equal(records.get('denied').status, 'failed')
+		assert.equal(records.get('recovers').status, 'finished')
+	})
+
+	test(`${variant} creates a truly empty directory and does not create an unreadable one`, async () => {
+		const created = []
+		const { uploader, records } = await makeUploader(file, { createDirectory: async (path) => { created.push(path) } })
+		const denied = new TestDirectoryEntry('denied', [])
+		denied.createReader = () => ({ readEntries: (_resolve, reject) => reject(new DOMException('Access denied', 'NotAllowedError')) })
+		await assert.rejects(uploader.batchUpload('', [denied, new TestDirectoryEntry('empty', [])]))
+		assert.deepEqual(created, ['/empty'])
+		assert.equal(records.get('denied').status, 'failed')
+		assert.equal(records.get('empty').status, 'finished')
 	})
 
 	test(`${variant} keeps successful and blocked branches distinct and freezes the DAV destination`, async () => {

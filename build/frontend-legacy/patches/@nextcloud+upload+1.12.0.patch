@@ -1,911 +1,66 @@
-diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-SPoS3_zU.mjs b/node_modules/@nextcloud/upload/dist/chunks/index-SPoS3_zU.mjs
---- a/node_modules/@nextcloud/upload/dist/chunks/index-SPoS3_zU.mjs
-+++ b/node_modules/@nextcloud/upload/dist/chunks/index-SPoS3_zU.mjs
-@@ -73,10 +73,11 @@
-       retries: options.retries,
-       retryDelay: (retryCount, error) => exponentialDelay(retryCount, error, 1e3),
-       retryCondition(error) {
--        if (error.status === 507) {
-+        const status = uploadHttpStatus(error);
-+        if (status === 507) {
-           return false;
-         }
--        if (error.status === 423) {
-+        if (status === 423) {
-           return true;
-         }
-         return isNetworkOrIdempotentRequestError(error);
-@@ -91,16 +92,18 @@
-   }
-   return Promise.resolve(new Blob([file.slice(start, start + length)], { type: "application/octet-stream" }));
- };
--const initChunkWorkspace = async function(destinationFile = void 0, retries = 5, isPublic = false, customHeaders = {}) {
-+const getChunkWorkspaceUrl = function(isPublic) {
-   let chunksWorkspace;
-   if (isPublic) {
-     chunksWorkspace = `${getBaseUrl()}/public.php/dav/uploads/${getSharingToken()}`;
-   } else {
-     chunksWorkspace = generateRemoteUrl(`dav/uploads/${getCurrentUser()?.uid}`);
-   }
--  const hash = [...Array(16)].map(() => Math.floor(Math.random() * 16).toString(16)).join("");
-+  const hash = newUploadId();
-   const tempWorkspace = `web-file-upload-${hash}`;
--  const url = `${chunksWorkspace}/${tempWorkspace}`;
-+  return `${chunksWorkspace}/${tempWorkspace}`;
-+};
-+const initChunkWorkspace = async function(url, destinationFile, retries, customHeaders, signal) {
-   const headers = customHeaders;
-   if (destinationFile) {
-     headers.Destination = destinationFile;
-@@ -108,6 +111,7 @@
-   await axios.request({
-     method: "MKCOL",
-     url,
-+    signal,
-     headers,
-     "axios-retry": {
-       retries,
-@@ -126,10 +130,8 @@
-   if (maxChunkSize <= 0) {
-     return 0;
-   }
--  if (!Number(maxChunkSize)) {
--    return 10 * 1024 * 1024;
--  }
--  const minimumChunkSize = Math.max(Number(maxChunkSize), 5 * 1024 * 1024);
-+  const configured = Number(maxChunkSize);
-+  const minimumChunkSize = Number.isFinite(configured) ? Math.max(configured, 5 * 1024 * 1024) : 10 * 1024 * 1024;
-   if (fileSize === void 0) {
-     return minimumChunkSize;
-   }
-@@ -156,9 +158,10 @@
-   _controller;
-   _response = null;
-   constructor(source, chunked = false, size, file) {
--    const chunks = Math.min(getMaxChunksSize() > 0 ? Math.ceil(size / getMaxChunksSize()) : 1, 1e4);
-+    const maxChunkSize = getMaxChunksSize(size);
-+    const chunks = maxChunkSize > 0 ? Math.max(1, Math.ceil(size / maxChunkSize)) : 1;
-     this._source = source;
--    this._isChunked = chunked && getMaxChunksSize() > 0 && chunks > 1;
-+    this._isChunked = chunked && maxChunkSize > 0;
-     this._chunks = this._isChunked ? chunks : 1;
-     this._size = size;
-     this._file = file;
-@@ -196,7 +199,7 @@
-    */
-   set uploaded(length) {
-     if (length >= this._size) {
--      this._status = this._isChunked ? 2 : 3;
-+      this._status = this._isChunked ? Status.UPLOADING : Status.FINISHED;
-       this._uploaded = this._size;
-       return;
-     }
-@@ -225,6 +228,7 @@
-    * Cancel any ongoing requests linked to this upload
-    */
-   cancel() {
-+    if (this._status >= Status.ASSEMBLING) return;
-     this._controller.abort();
-     this._status = 4;
-   }
-@@ -233,13 +237,18 @@
-  * SPDX-FileCopyrightText: 2024 Nextcloud GmbH and Nextcloud contributors
-  * SPDX-License-Identifier: AGPL-3.0-or-later
-  */
--const isFileSystemDirectoryEntry = (o) => "FileSystemDirectoryEntry" in window && o instanceof FileSystemDirectoryEntry;
--const isFileSystemFileEntry = (o) => "FileSystemFileEntry" in window && o instanceof FileSystemFileEntry;
--const isFileSystemEntry = (o) => "FileSystemEntry" in window && o instanceof FileSystemEntry;
-+const hasEntryShape = (o) => typeof o === "object" && o !== null
-+  && typeof o.isFile === "boolean" && typeof o.isDirectory === "boolean" && typeof o.fullPath === "string";
-+const isFileSystemDirectoryEntry = (o) => ("FileSystemDirectoryEntry" in window && o instanceof FileSystemDirectoryEntry)
-+  || (hasEntryShape(o) && o.isDirectory && typeof o.createReader === "function");
-+const isFileSystemFileEntry = (o) => ("FileSystemFileEntry" in window && o instanceof FileSystemFileEntry)
-+  || (hasEntryShape(o) && o.isFile && typeof o.file === "function");
-+const isFileSystemEntry = (o) => ("FileSystemEntry" in window && o instanceof FileSystemEntry) || hasEntryShape(o);
- class Directory extends File {
-   _originalName;
-   _path;
-   _children;
-+  readError;
-   constructor(path) {
-     super([], basename(path), { type: "httpd/unix-directory", lastModified: 0 });
-     this._children = /* @__PURE__ */ new Map();
-@@ -269,26 +278,43 @@
-    * Add multiple children at once
-    * @param files The files to add
-    */
--  async addChildren(files) {
-+  async addChildren(files, onReadError, signal) {
-     for (const file of files) {
--      await this.addChild(file);
--    }
--  }
--  /**
--   * Add a child to the directory.
--   * If it is a nested child the parents will be created if not already exist.
-+      signal?.throwIfAborted();
-+      try {
-+        await this.addChild(file, onReadError, signal);
-+      } catch (error) {
-+        signal?.throwIfAborted();
-+        if (!onReadError) throw error;
-+        onReadError(joinUploadPath(this._path, file.name), file, error);
-+      }
-+    }
-+  }
-+  /**
-+   * Add a child and recursively read all pages of each directory.
-    * @param file The child to add
-    */
--  async addChild(file) {
-+  async addChild(file, onReadError, signal) {
-     const rootPath = this._path && `${this._path}/`;
-     if (isFileSystemFileEntry(file)) {
--      file = await new Promise((resolve, reject) => file.file(resolve, reject));
-+      file = await waitForUploadValue(new Promise((resolve, reject) => file.file(resolve, reject)), signal);
-     } else if (isFileSystemDirectoryEntry(file)) {
-       const reader = file.createReader();
--      const entries = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
-       const child = new Directory(`${rootPath}${file.name}`);
--      await child.addChildren(entries);
-       this._children.set(file.name, child);
-+      try {
-+        while (true) {
-+          signal?.throwIfAborted();
-+          const entries = await waitForUploadValue(new Promise((resolve, reject) => reader.readEntries(resolve, reject)), signal);
-+          if (entries.length === 0) break;
-+          await child.addChildren(entries, onReadError, signal);
-+        }
-+      } catch (error) {
-+        signal?.throwIfAborted();
-+        if (!onReadError) throw error;
-+        child.readError = error;
-+        onReadError(joinUploadPath(this._path, file.name), file, error);
-+      }
-       return;
-     }
-     file = file;
-@@ -306,10 +332,10 @@
-       } else {
-         const base = relPath.slice(0, relPath.indexOf("/"));
-         if (this._children.has(base)) {
--          await this._children.get(base).addChild(file);
-+          await this._children.get(base).addChild(file, onReadError, signal);
-         } else {
-           const child = new Directory(`${rootPath}${base}`);
--          await child.addChild(file);
-+          await child.addChild(file, onReadError, signal);
-           this._children.set(base, child);
-         }
-       }
-@@ -489,6 +515,46 @@
-   UploaderStatus2[UploaderStatus2["PAUSED"] = 2] = "PAUSED";
-   return UploaderStatus2;
- })(UploaderStatus || {});
-+function newUploadId() {
-+  return crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
-+}
-+function joinUploadPath(parent, name) {
-+  return [parent, name].filter(Boolean).join("/").replace(/^\/+/, "");
-+}
-+function uploadHttpStatus(error) {
-+  return error?.response?.status ?? error?.status;
-+}
-+function isUploadCancellation(error) {
-+  return isCancel(error) || error instanceof UploadCancelledError || error?.name === "AbortError";
-+}
-+function uploadErrorMessage(error) {
-+  return error?.message ?? (typeof error === "string" ? error : t("Failed to upload the file"));
-+}
-+async function waitForUploadValue(selection, signal) {
-+  if (!signal) return selection;
-+  const { promise, reject } = Promise.withResolvers();
-+  const cancel = () => reject(signal.reason);
-+  signal.addEventListener("abort", cancel, { once: true });
-+  try {
-+    if (signal.aborted) cancel();
-+    return await Promise.race([selection, promise]);
-+  } finally {
-+    signal.removeEventListener("abort", cancel);
-+  }
-+}
-+function enqueueUploadRequest(queue, signal, request) {
-+  signal.throwIfAborted();
-+  const queued = new AbortController();
-+  const cancelQueued = () => queued.abort(signal.reason);
-+  const detach = () => signal.removeEventListener("abort", cancelQueued);
-+  signal.addEventListener("abort", cancelQueued, { once: true });
-+  return queue.add(() => {
-+    // Once scheduled, the request owns its signal and must finish settling before cleanup.
-+    detach();
-+    signal.throwIfAborted();
-+    return request();
-+  }, { signal: queued.signal }).finally(detach);
-+}
- class Uploader {
-   // Initialized via setter in the constructor
-   _destinationFolder;
-@@ -703,125 +769,204 @@
-    * }
-    * ```
-    */
--  batchUpload(destination, files, callback) {
--    if (!callback) {
--      callback = async (files2) => files2;
--    }
--    return new PCancelable(async (resolve, reject, onCancel) => {
-+  batchUpload(destination, filesToUpload, callback = async (nodes) => nodes) {
-+    const root = this.root;
-+    const target = `${root.replace(/\/$/, "")}/${destination.replace(/^\//, "")}`;
-+    const batchId = newUploadId();
-+    const abort = new AbortController();
-+    const results = [];
-+    const errors = [];
-+    const entries = new Map();
-+    const publish = (path, node, status, progress = {}) => {
-+      if (!path) return;
-+      const previous = entries.get(path);
-+      if (status === "queued" && previous) return;
-+      const detail = {
-+        batchId,
-+        path,
-+        destination: target,
-+        kind: node instanceof Directory || node.isDirectory ? "directory" : "file",
-+        size: node instanceof Directory || node.isDirectory ? 0 : (node.size ?? 0),
-+        uploaded: previous?.uploaded ?? 0,
-+        ...progress,
-+        status
-+      };
-+      if (previous?.status === status && previous?.uploaded === detail.uploaded && previous?.error === detail.error) return;
-+      entries.set(path, detail);
-+      this.eta.dispatchEvent(new CustomEvent("upload-batch-entry", { detail }));
-+    };
-+    const publishTree = (path, node, status, progress) => {
-+      publish(path, node, status, progress);
-+      if (node instanceof Directory) {
-+        for (const child of node.children) {
-+          publishTree(joinUploadPath(path, child.name), child, status, progress);
-+        }
-+      }
-+    };
-+    return new PCancelable((resolve, reject, onCancel) => {
-+      onCancel.shouldReject = false;
-+      onCancel(() => abort.abort(new UploadCancelledError()));
-       const rootFolder = new Directory("");
--      await rootFolder.addChildren(files);
--      const target = `${this.root.replace(/\/$/, "")}/${destination.replace(/^\//, "")}`;
--      const upload2 = new Upload(target, false, 0, rootFolder);
--      upload2.status = Status.UPLOADING;
--      this._uploadQueue.push(upload2);
--      logger.debug("Starting new batch upload", { target });
--      try {
--        const client = davGetClient(this.root, this._customHeaders);
--        const promise = this.uploadDirectory(destination, rootFolder, callback, client);
--        onCancel(() => promise.cancel());
--        const uploads = await promise;
--        upload2.status = Status.FINISHED;
--        resolve(uploads);
--      } catch (error) {
--        if (isCancel(error) || error instanceof UploadCancelledError) {
--          logger.info("Upload cancelled by user", { error });
--          upload2.status = Status.CANCELLED;
--          reject(new UploadCancelledError(error));
--        } else {
--          logger.error("Error in batch upload", { error });
--          upload2.status = Status.FAILED;
-+      const batchUpload = new Upload(target, false, 0, rootFolder);
-+      this._uploadQueue.push(batchUpload);
-+      batchUpload.signal.addEventListener("abort", () => abort.abort(new UploadCancelledError()), { once: true });
-+      const batch = { batchId, root, abort, publish, publishTree, errors, results };
-+      const run = async () => {
-+        for (const file of filesToUpload) publish(joinUploadPath("", file.webkitRelativePath || file.name), file, "queued");
-+        try {
-+          await rootFolder.addChildren(filesToUpload, (path, node, error) => {
-+            errors.push(error);
-+            publish(path, node, "failed", { error: uploadErrorMessage(error) });
-+          }, abort.signal);
-+        } finally {
-+          publishTree("", rootFolder, "queued");
-+        }
-+        batchUpload.status = Status.UPLOADING;
-+        const { origin } = new URL(root);
-+        const client = davGetClient(origin + encodePath(root.slice(origin.length)), this._customHeaders);
-+        await this.uploadDirectory(destination, "", rootFolder, callback, client, batch);
-+        if (abort.signal.aborted) throw abort.signal.reason;
-+        if (errors.length > 0) throw new AggregateError(errors, t("Failed to upload the file"));
-+        batchUpload.status = Status.FINISHED;
-+      };
-+      const settle = async () => {
-+        try {
-+          await run();
-+          resolve(results);
-+        } catch (error) {
-+          const cancelled = isUploadCancellation(error);
-+          batchUpload.status = cancelled ? Status.CANCELLED : Status.FAILED;
-+          for (const entry of entries.values()) {
-+            if (entry.status === "queued") {
-+              const detail = { ...entry, status: cancelled ? "cancelled" : "blocked" };
-+              this.eta.dispatchEvent(new CustomEvent("upload-batch-entry", { detail }));
-+            }
-+          }
-           reject(error);
-+        } finally {
-+          this.finishUploadBatch(batchUpload);
-+          this._notifyAll(batchUpload);
-+          this.eta.dispatchEvent(new CustomEvent("upload-batch-complete", { detail: { batchId } }));
-         }
--      } finally {
--        this._uploadQueue.splice(this._uploadQueue.indexOf(upload2), 1);
--        this._notifyAll(upload2);
--        this.updateStats();
--      }
-+      };
-+      void settle();
-     });
-   }
--  /**
--   * Helper to create a directory wrapped inside an Upload class
--   * @param destination Destination where to create the directory
--   * @param directory The directory to create
--   * @param client The cached WebDAV client
--   */
--  createDirectory(destination, directory, client) {
--    const folderPath = normalize(`${destination}/${directory.name}`).replace(/\/$/, "");
--    const rootPath = `${this.root.replace(/\/$/, "")}/${folderPath.replace(/^\//, "")}`;
--    if (!directory.name) {
--      throw new Error("Can not create empty directory");
--    }
-+  async createDirectory(folderPath, directory, client, batch) {
-+    const rootPath = `${batch.root.replace(/\/$/, "")}/${folderPath.replace(/^\//, "")}`;
-     const currentUpload = new Upload(rootPath, false, 0, directory);
-     this._uploadQueue.push(currentUpload);
--    return new PCancelable(async (resolve, reject, onCancel) => {
--      const abort = new AbortController();
--      onCancel(() => abort.abort());
--      currentUpload.signal.addEventListener("abort", () => reject(t("Upload has been cancelled")));
--      await this._jobQueue.add(async () => {
-+    const signal = AbortSignal.any([batch.abort.signal, currentUpload.signal]);
-+    try {
-+      await enqueueUploadRequest(this._jobQueue, signal, async () => {
-         currentUpload.status = Status.UPLOADING;
-         try {
--          await client.createDirectory(folderPath, { signal: abort.signal });
--          resolve(currentUpload);
-+          await client.createDirectory(folderPath, { signal });
-         } catch (error) {
--          if (isCancel(error) || error instanceof UploadCancelledError) {
--            currentUpload.status = Status.CANCELLED;
--            reject(new UploadCancelledError(error));
--          } else if (error && typeof error === "object" && "status" in error && error.status === 405) {
--            logger.debug("Directory already exists, writing into it", { directory: directory.name });
--            currentUpload.status = Status.FINISHED;
--            resolve(currentUpload);
--          } else {
--            currentUpload.status = Status.FAILED;
--            reject(error);
--          }
--        } finally {
--          this._notifyAll(currentUpload);
--          this.updateStats();
-+          if (uploadHttpStatus(error) !== 405) throw error;
-+          // MKCOL also fails if a file occupies the requested name.
-+          const stat = await client.stat(folderPath, { signal });
-+          if (stat.type !== "directory") throw error;
-         }
-       });
--    });
--  }
--  // Helper for uploading directories (recursively)
--  uploadDirectory(destination, directory, callback, client) {
-+      currentUpload.status = Status.FINISHED;
-+      return currentUpload;
-+    } catch (error) {
-+      currentUpload.status = signal.aborted || isUploadCancellation(error) ? Status.CANCELLED : Status.FAILED;
-+      throw error;
-+    } finally {
-+      this._notifyAll(currentUpload);
-+      this.updateStats();
-+    }
-+  }
-+  async uploadDirectory(destination, relativePath, directory, callback, client, batch) {
-     const folderPath = normalize(`${destination}/${directory.name}`).replace(/\/$/, "");
--    return new PCancelable(async (resolve, reject, onCancel) => {
--      const abort = new AbortController();
--      onCancel(() => abort.abort());
--      const selectedForUpload = await callback(directory.children, folderPath);
-+    const signal = batch.abort.signal;
-+    const children = directory.children.map((node) => ({ path: joinUploadPath(relativePath, node.name), node }));
-+    let selectedForUpload;
-+    try {
-+      signal.throwIfAborted();
-+      // Calling the callback may open an interactive conflict dialog.
-+      selectedForUpload = await waitForUploadValue(callback(directory.children, folderPath), signal);
-       if (selectedForUpload === false) {
--        logger.debug("Upload canceled by user", { directory });
--        reject(new UploadCancelledError("Conflict resolution cancelled by user"));
-+        batch.abort.abort(new UploadCancelledError());
-+        throw signal.reason;
-+      }
-+      signal.throwIfAborted();
-+    } catch (error) {
-+      const status = signal.aborted || isUploadCancellation(error) ? "cancelled" : "failed";
-+      if (status === "failed") batch.errors.push(error);
-+      batch.publish(relativePath, directory, status, { error: uploadErrorMessage(error) });
-+      for (const { path, node } of children) {
-+        batch.publishTree(path, node, status === "cancelled" ? "cancelled" : "blocked");
-+      }
-+      return;
-+    }
-+    const selectedPaths = new Set(selectedForUpload.map((node) => joinUploadPath(relativePath, node.name)));
-+    for (const { path, node } of children) {
-+      if (!selectedPaths.has(path)) batch.publishTree(path, node, "skipped");
-+    }
-+    if (selectedForUpload.length === 0 && children.length > 0) {
-+      if (!directory.readError) batch.publish(relativePath, directory, "skipped");
-+      return;
-+    }
-+    if (directory.name) {
-+      try {
-+        if (!directory.readError) batch.publish(relativePath, directory, "uploading");
-+        batch.results.push(await this.createDirectory(folderPath, directory, client, batch));
-+        if (!directory.readError) batch.publish(relativePath, directory, "finished");
-+      } catch (error) {
-+        const status = signal.aborted || isUploadCancellation(error) ? "cancelled" : "failed";
-+        if (status === "failed") batch.errors.push(error);
-+        batch.publish(relativePath, directory, status, { error: uploadErrorMessage(error) });
-+        for (const node of selectedForUpload) {
-+          batch.publishTree(joinUploadPath(relativePath, node.name), node, status === "cancelled" ? "cancelled" : "blocked");
-+        }
-         return;
--      } else if (selectedForUpload.length === 0 && directory.children.length > 0) {
--        logger.debug("Skipping directory, as all files were skipped by user", { directory });
--        resolve([]);
-+      }
-+    }
-+    const childrenResults = await Promise.allSettled(selectedForUpload.map(async (node) => {
-+      const path = joinUploadPath(relativePath, node.name);
-+      batch.publishTree(path, node, "queued");
-+      if (signal.aborted) {
-+        batch.publishTree(path, node, "cancelled");
+diff --git a/node_modules/@nextcloud/upload/dist/chunks/ConflictPicker-BK_g1i6T.cjs b/node_modules/@nextcloud/upload/dist/chunks/ConflictPicker-BK_g1i6T.cjs
+index b538e0e..ce50ff3 100644
+--- a/node_modules/@nextcloud/upload/dist/chunks/ConflictPicker-BK_g1i6T.cjs
++++ b/node_modules/@nextcloud/upload/dist/chunks/ConflictPicker-BK_g1i6T.cjs
+@@ -435,6 +435,7 @@ const _sfc_main = Vue.defineComponent({
+       type: Array,
+       required: true
+     },
++    reservedNames: { type: Array, default: () => [] },
+     /** New files being moved/uploaded */
+     conflicts: {
+       type: Array,
+@@ -589,7 +590,7 @@ const _sfc_main = Vue.defineComponent({
          return;
        }
--      const directories = [];
--      const uploads = [];
--      abort.signal.addEventListener("abort", () => {
--        directories.forEach((upload2) => upload2.cancel());
--        uploads.forEach((upload2) => upload2.cancel());
--      });
--      logger.debug("Start directory upload", { directory });
-+      if (node instanceof Directory) {
-+        await this.uploadDirectory(folderPath, path, node, callback, client, batch);
-+        return;
-+      }
-       try {
--        if (directory.name) {
--          uploads.push(this.createDirectory(destination, directory, client));
--          await uploads.at(-1);
-+        const upload = this.upload(joinUploadPath(folderPath, node.name), node, batch.root, undefined, ({ status, ...progress }) => {
-+          batch.publish(path, node, status, progress);
-+        }, { batchId: batch.batchId, path });
-+        const cancel = () => upload.cancel();
-+        signal.addEventListener("abort", cancel, { once: true });
-+        try {
-+          batch.results.push(await upload);
-+        } finally {
-+          signal.removeEventListener("abort", cancel);
-         }
--        for (const node of selectedForUpload) {
--          if (node instanceof Directory) {
--            directories.push(this.uploadDirectory(folderPath, node, callback, client));
--          } else {
--            uploads.push(this.upload(`${folderPath}/${node.name}`, node));
--          }
--        }
--        const resolvedUploads = await Promise.all(uploads);
--        const resolvedDirectoryUploads = await Promise.all(directories);
--        resolve([resolvedUploads, ...resolvedDirectoryUploads].flat());
--      } catch (e) {
--        abort.abort(e);
--        reject(e);
-+      } catch (error) {
-+        const cancelled = isUploadCancellation(error);
-+        if (!cancelled) batch.errors.push(error);
-+        batch.publish(path, node, cancelled ? "cancelled" : "failed", { error: uploadErrorMessage(error) });
-+      }
-+    }));
-+    for (const result of childrenResults) {
-+      if (result.status === "rejected") batch.errors.push(result.reason);
-+    }
-+  }
-+  finishUploadBatch(marker) {
-+    const index = this._uploadQueue.indexOf(marker);
-+    if (index >= 0) this._uploadQueue.splice(index, 1);
-+    this.updateStats();
-+    this.resetWhenIdle();
-+  }
-+  resetWhenIdle() {
-+    void this._jobQueue.onIdle().then(() => {
-+      if (this._jobQueue.pending === 0 && this._jobQueue.size === 0 && !this._uploadQueue.some((upload) => upload.status < Status.FINISHED)) {
-+        this.reset();
-       }
-     });
-   }
-@@ -832,170 +977,172 @@
-    * @param {string} root the root folder to upload to
-    * @param retries number of retries
-    */
--  upload(destination, fileHandle, root, retries = 5) {
-+  upload(destination, fileHandle, root, retries = 5, onProgress, batchEntry) {
-     root = root || this.root;
-     const destinationPath = `${root.replace(/\/$/, "")}/${destination.replace(/^\//, "")}`;
-     const { origin } = new URL(destinationPath);
-     const encodedDestinationFile = origin + encodePath(destinationPath.slice(origin.length));
-+    const abort = new AbortController();
-+    const signal = abort.signal;
-+    const headers = this.customHeaders;
-     this.eta.resume();
--    logger.debug(`Uploading ${fileHandle.name} to ${encodedDestinationFile}`);
--    const promise = new PCancelable(async (resolve, reject, onCancel) => {
--      if (isFileSystemFileEntry(fileHandle)) {
--        fileHandle = await new Promise((resolve2) => fileHandle.file(resolve2, reject));
--      }
--      const file = fileHandle;
--      const supportsPublicChunking = getCapabilities().dav?.public_shares_chunking ?? false;
--      const maxChunkSize = getMaxChunksSize("size" in file ? file.size : void 0);
--      const disabledChunkUpload = this._isPublic && !supportsPublicChunking || maxChunkSize === 0 || "size" in file && file.size < maxChunkSize;
--      const upload2 = new Upload(destinationPath, !disabledChunkUpload, file.size, file);
--      this._uploadQueue.push(upload2);
--      this.updateStats();
--      onCancel(upload2.cancel);
--      if (!disabledChunkUpload) {
--        logger.debug("Initializing chunked upload", { file, upload: upload2 });
--        const tempUrl = await initChunkWorkspace(encodedDestinationFile, retries, this._isPublic, this._customHeaders);
--        const chunksQueue = [];
--        for (let chunk = 0; chunk < upload2.chunks; chunk++) {
--          const bufferStart = chunk * maxChunkSize;
--          const bufferEnd = Math.min(bufferStart + maxChunkSize, upload2.size);
--          const blob = () => getChunk(file, bufferStart, maxChunkSize);
--          const request2 = () => {
--            let chunkBytes = 0;
--            return uploadData(
--              `${tempUrl}/${chunk + 1}`,
--              blob,
--              {
--                signal: upload2.signal,
--                destinationFile: encodedDestinationFile,
--                retries,
--                onUploadProgress: ({ bytes }) => {
--                  const progressBytes = bytes * 0.9;
--                  chunkBytes += progressBytes;
--                  upload2.uploaded += progressBytes;
--                  this.updateStats();
--                },
--                onUploadRetry: () => {
--                  upload2.uploaded -= chunkBytes;
--                  chunkBytes = 0;
--                  this.updateStats();
--                },
--                headers: {
--                  ...this._customHeaders,
--                  ...this._mtimeHeader(file),
--                  "OC-Total-Length": file.size,
--                  "Content-Type": "application/octet-stream"
-+    return new PCancelable((resolve, reject, onCancel) => {
-+      let upload;
-+      let tempUrl;
-+      let phase = "queued";
-+      onCancel.shouldReject = false;
-+      onCancel(() => {
-+        if (phase !== "assembling") abort.abort(new UploadCancelledError());
-+      });
-+      const report = (status, error) => {
-+        phase = status;
-+        try {
-+          onProgress?.({ status, uploaded: upload?.uploaded ?? 0, error: error === undefined ? undefined : uploadErrorMessage(error) });
-+        } catch (observerError) {
-+          logger.warn("Could not notify upload observer", { error: observerError });
-+        }
-+      };
-+      const run = async () => {
-+        const file = isFileSystemFileEntry(fileHandle)
-+          ? await waitForUploadValue(new Promise((resolveFile, rejectFile) => fileHandle.file(resolveFile, rejectFile)), signal)
-+          : fileHandle;
-+        signal.throwIfAborted();
-+        const supportsPublicChunking = getCapabilities().dav?.public_shares_chunking ?? false;
-+        const maxChunkSize = getMaxChunksSize(file.size);
-+        const chunked = (!this._isPublic || supportsPublicChunking) && maxChunkSize > 0 && file.size >= maxChunkSize;
-+        upload = Object.assign(new Upload(destinationPath, chunked, file.size, file), { batchEntry });
-+        this._uploadQueue.push(upload);
-+        upload.signal.addEventListener("abort", () => {
-+          if (phase !== "assembling") abort.abort(new UploadCancelledError());
-+        }, { once: true });
-+        this.updateStats();
-+        const fileHeaders = { ...headers, ...this._mtimeHeader(file) };
-+        if (chunked) {
-+          await enqueueUploadRequest(this._jobQueue, signal, () => {
-+            signal.throwIfAborted();
-+            report("uploading");
-+            tempUrl = getChunkWorkspaceUrl(this._isPublic);
-+            return initChunkWorkspace(tempUrl, encodedDestinationFile, retries, { ...headers }, signal);
-+          });
-+          const chunkAbort = new AbortController();
-+          const chunkSignal = AbortSignal.any([signal, chunkAbort.signal]);
-+          const retrying = new Set();
-+          const chunkUploads = [];
-+          let failure;
-+          for (let chunk = 0; chunk < upload.chunks; chunk++) {
-+            chunkUploads.push(enqueueUploadRequest(this._jobQueue, chunkSignal, async () => {
-+              chunkSignal.throwIfAborted();
-+              const start = chunk * maxChunkSize;
-+              const length = Math.min(maxChunkSize, file.size - start);
-+              let transferred = 0;
-+              const uploadPhase = () => retrying.size > 0 ? "retrying" : "uploading";
-+              try {
-+                await uploadData(`${tempUrl}/${chunk + 1}`, () => getChunk(file, start, maxChunkSize), {
-+                  signal: chunkSignal,
-+                  destinationFile: encodedDestinationFile,
-+                  retries,
-+                  onUploadProgress: ({ bytes }) => {
-+                    if (chunkSignal.aborted) return;
-+                    retrying.delete(chunk);
-+                    const delta = bytes * 0.9;
-+                    transferred += delta;
-+                    upload.uploaded += delta;
-+                    this.updateStats();
-+                    report(uploadPhase());
-+                  },
-+                  onUploadRetry: () => {
-+                    if (chunkSignal.aborted) return;
-+                    retrying.add(chunk);
-+                    upload.uploaded -= transferred;
-+                    transferred = 0;
-+                    this.updateStats();
-+                    report("retrying");
-+                  },
-+                  headers: { ...fileHeaders, "OC-Total-Length": file.size, "Content-Type": "application/octet-stream" }
-+                });
-+                if (chunkSignal.aborted) return;
-+                retrying.delete(chunk);
-+                upload.uploaded += length - transferred;
-+                this.updateStats();
-+                report(uploadPhase());
-+              } catch (error) {
-+                if (!chunkSignal.aborted) {
-+                  failure = error;
-+                  chunkAbort.abort(error);
-                 }
--              }
--            ).then(() => {
--              upload2.uploaded += bufferEnd - bufferStart - chunkBytes;
--              this.updateStats();
--            }).catch((error) => {
--              if (error?.response?.status === 507) {
--                logger.error("Upload failed, not enough space on the server or quota exceeded. Cancelling the remaining chunks", { error, upload: upload2 });
--                upload2.cancel();
--                upload2.status = Status.FAILED;
-                 throw error;
-               }
--              if (!isCancel(error)) {
--                logger.error(`Chunk ${chunk + 1} ${bufferStart} - ${bufferEnd} uploading failed`, { error, upload: upload2 });
--                upload2.cancel();
--                upload2.status = Status.FAILED;
--              }
--              throw error;
--            });
--          };
--          chunksQueue.push(this._jobQueue.add(request2));
--        }
--        const request = async () => {
--          try {
--            await Promise.all(chunksQueue);
--            upload2.status = Status.ASSEMBLING;
-+            }));
-+          }
-+          const results = await Promise.allSettled(chunkUploads);
-+          signal.throwIfAborted();
-+          const rejected = results.find((result) => result.status === "rejected");
-+          if (rejected) throw failure ?? rejected.reason;
-+          await enqueueUploadRequest(this._jobQueue, signal, async () => {
-+            signal.throwIfAborted();
-+            upload.status = Status.ASSEMBLING;
-             this.updateStats();
--            upload2.response = await axios.request({
-+            report("assembling");
-+            upload.response = await axios.request({
-               method: "MOVE",
-               url: `${tempUrl}/.file`,
--              headers: {
--                ...this._customHeaders,
--                ...this._mtimeHeader(file),
--                "OC-Total-Length": file.size,
--                Destination: encodedDestinationFile
--              }
-+              headers: { ...fileHeaders, "OC-Total-Length": file.size, Destination: encodedDestinationFile }
-             });
--            upload2.status = Status.FINISHED;
--            this.updateStats();
--            logger.debug(`Successfully uploaded ${file.name}`, { file, upload: upload2 });
--            resolve(upload2);
--          } catch (error) {
--            if (isCancel(error) || error instanceof UploadCancelledError) {
--              upload2.status = Status.CANCELLED;
--              reject(new UploadCancelledError(error));
--            } else {
--              if (error?.response) {
--                upload2.response = error.response;
--              }
--              upload2.status = Status.FAILED;
--              reject(t("Failed to assemble the chunks together"));
-+          });
-+        } else {
-+          await enqueueUploadRequest(this._jobQueue, signal, async () => {
-+            signal.throwIfAborted();
-+            report("uploading");
-+            upload.response = await uploadData(encodedDestinationFile, () => getChunk(file, 0, file.size), {
-+              signal,
-+              retries,
-+              onUploadProgress: ({ bytes }) => {
-+                if (signal.aborted) return;
-+                upload.uploaded += bytes * 0.9;
-+                this.updateStats();
-+                report("uploading");
-+              },
-+              onUploadRetry: () => {
-+                if (signal.aborted) return;
-+                upload.uploaded = 0;
-+                this.updateStats();
-+                report("retrying");
-+              },
-+              headers: { ...fileHeaders, "Content-Type": file.type }
-+            });
-+          });
-+        }
-+        upload.uploaded = file.size;
-+        upload.status = Status.FINISHED;
-+        report("finished");
-+        return upload;
-+      };
-+      const settle = async () => {
-+        try {
-+          resolve(await run());
-+        } catch (error) {
-+          const cancelled = signal.aborted || isUploadCancellation(error);
-+          if (upload) {
-+            if (error?.response) upload.response = error.response;
-+            upload.status = cancelled ? Status.CANCELLED : Status.FAILED;
-+          }
-+          if (tempUrl) {
-+            try {
-+              await axios.request({ method: "DELETE", url: tempUrl, headers });
-+            } catch (cleanupError) {
-+              logger.debug("Could not clean up temporary upload workspace", { error: cleanupError, url: tempUrl });
-             }
--            axios.request({
--              method: "DELETE",
--              url: `${tempUrl}`
--            });
--          } finally {
--            this._notifyAll(upload2);
-           }
--        };
--        this._jobQueue.add(request);
--      } else {
--        logger.debug("Initializing regular upload", { file, upload: upload2 });
--        const blob = await getChunk(file, 0, upload2.size);
--        const request = async () => {
--          try {
--            upload2.response = await uploadData(
--              encodedDestinationFile,
--              blob,
--              {
--                signal: upload2.signal,
--                onUploadProgress: ({ bytes }) => {
--                  upload2.uploaded += bytes * 0.9;
--                  this.updateStats();
--                },
--                onUploadRetry: () => {
--                  upload2.uploaded = 0;
--                  this.updateStats();
--                },
--                headers: {
--                  ...this._customHeaders,
--                  ...this._mtimeHeader(file),
--                  "Content-Type": file.type
--                }
--              }
--            );
--            upload2.uploaded = upload2.size;
--            this.updateStats();
--            logger.debug(`Successfully uploaded ${file.name}`, { file, upload: upload2 });
--            resolve(upload2);
--          } catch (error) {
--            if (isCancel(error) || error instanceof UploadCancelledError) {
--              upload2.status = Status.CANCELLED;
--              reject(new UploadCancelledError(error));
--              return;
--            }
--            if (error?.response) {
--              upload2.response = error.response;
--            }
--            upload2.status = Status.FAILED;
--            logger.error(`Failed uploading ${file.name}`, { error, file, upload: upload2 });
--            reject(t("Failed to upload the file"));
--          }
--          this._notifyAll(upload2);
--        };
--        this._jobQueue.add(request);
--        this.updateStats();
--      }
--      this._jobQueue.onIdle().then(() => this.reset());
--      return upload2;
-+          report(cancelled ? "cancelled" : "failed", error);
-+          reject(cancelled ? new UploadCancelledError(error) : error);
-+        } finally {
-+          if (upload) this._notifyAll(upload);
-+          this.updateStats();
-+          this.resetWhenIdle();
-+        }
-+      };
-+      void settle();
-     });
--    return promise;
-   }
-   /**
-    * Create modification time headers if valid value is available.
-@@ -1052,6 +1199,7 @@
-           dirname,
-           conflicts,
-           content,
-+          reservedNames: options?.reservedNames ?? [],
-           recursiveUpload: options?.recursive === true
-         },
-         on: {
-@@ -1104,7 +1252,7 @@
-       const content = await contentsCallback(path).catch(() => []);
-       const conflicts = getConflicts(nodes, content);
-       if (conflicts.length > 0) {
--        const { selected, renamed } = await openConflictPicker(path, conflicts, content, { recursive: true });
-+        const { selected, renamed } = await openConflictPicker(path, conflicts, content, { recursive: true, reservedNames: nodes.map((node) => node.name) });
-         nodes = [
-           ...nodes.filter((node) => !conflicts.includes(node)),
-           ...selected,
-@@ -1123,7 +1271,7 @@
-           }
-           let newName = await showInvalidFilenameDialog(error);
-           if (newName !== false) {
--            newName = getUniqueName(newName, nodes.map((node) => node.name));
-+            newName = getUniqueName(newName, [...content.map((node) => node.basename), ...nodes.filter((node) => node !== file).map((node) => node.name)]);
+       const selectedOldNames = this.oldSelected.map((node) => node.basename);
+-      const directoryContent = this.content.map((node) => node.basename);
++      const directoryContent = [...this.content.map((node) => node.basename), ...this.reservedNames];
+       const renamed = [];
+       const toRename = this.newSelected.filter((node) => {
+         const name = node instanceof File || index.isFileSystemEntry(node) ? node.name : node.basename;
+@@ -599,6 +600,7 @@ const _sfc_main = Vue.defineComponent({
+         toRename.forEach((file) => {
+           const name = file instanceof File || index.isFileSystemEntry(file) ? file.name : file.basename;
+           const newName = files.getUniqueName(name, directoryContent);
++          directoryContent.push(newName);
+           if (file instanceof File || index.isFileSystemEntry(file)) {
              Object.defineProperty(file, "name", { value: newName });
-             filesToUpload.push(file);
-           }
-@@ -1409,10 +1557,7 @@
-       return this.queue.some((upload2) => upload2.status !== Status.CANCELLED);
+             renamed.push(file);
+diff --git a/node_modules/@nextcloud/upload/dist/chunks/ConflictPicker-BRRUCIWm.mjs b/node_modules/@nextcloud/upload/dist/chunks/ConflictPicker-BRRUCIWm.mjs
+index b761940..47490b9 100644
+--- a/node_modules/@nextcloud/upload/dist/chunks/ConflictPicker-BRRUCIWm.mjs
++++ b/node_modules/@nextcloud/upload/dist/chunks/ConflictPicker-BRRUCIWm.mjs
+@@ -428,6 +428,7 @@ const _sfc_main = defineComponent({
+       type: Array,
+       required: true
      },
-     isOnlyAssembling() {
--      return this.isAssembling && this.queue.every((upload2) => (
--        // ignore empty uploads or meta uploads
--        upload2.size === 0 || upload2.status === Status.ASSEMBLING || upload2.status === Status.FINISHED
--      ));
-+      return this.isAssembling && !this.queue.some(({ status }) => status === Status.INITIALIZED || status === Status.UPLOADING);
-     },
-     isPaused() {
-       return this.uploadManager.info?.status === UploaderStatus.PAUSED;
-@@ -1502,8 +1647,10 @@
-     async onPick() {
-       const input = this.$refs.input;
-       const files = input.files ? Array.from(input.files) : [];
-+      const content = this.content;
-+      const getContent = async (path) => Array.isArray(content) ? content : await content(path);
-       try {
--        await this.uploadManager.batchUpload("", files, uploadConflictHandler(this.getContent));
-+        await this.uploadManager.batchUpload("", files, uploadConflictHandler(getContent));
-       } catch (error) {
-         logger.debug("Error while uploading", { error });
-       } finally {
++    reservedNames: { type: Array, default: () => [] },
+     /** New files being moved/uploaded */
+     conflicts: {
+       type: Array,
+@@ -582,7 +583,7 @@ const _sfc_main = defineComponent({
+         return;
+       }
+       const selectedOldNames = this.oldSelected.map((node) => node.basename);
+-      const directoryContent = this.content.map((node) => node.basename);
++      const directoryContent = [...this.content.map((node) => node.basename), ...this.reservedNames];
+       const renamed = [];
+       const toRename = this.newSelected.filter((node) => {
+         const name = node instanceof File || isFileSystemEntry(node) ? node.name : node.basename;
+@@ -592,6 +593,7 @@ const _sfc_main = defineComponent({
+         toRename.forEach((file) => {
+           const name = file instanceof File || isFileSystemEntry(file) ? file.name : file.basename;
+           const newName = getUniqueName(name, directoryContent);
++          directoryContent.push(newName);
+           if (file instanceof File || isFileSystemEntry(file)) {
+             Object.defineProperty(file, "name", { value: newName });
+             renamed.push(file);
 diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs
+index d59fca7..5591e6d 100644
 --- a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs
 +++ b/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs
-@@ -87,10 +87,11 @@
+@@ -87,10 +87,11 @@ async function uploadData(url, uploadData2, uploadOptions) {
        retries: options.retries,
        retryDelay: (retryCount, error) => axiosRetry.exponentialDelay(retryCount, error, 1e3),
        retryCondition(error) {
@@ -919,7 +74,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
            return true;
          }
          return axiosRetry.isNetworkOrIdempotentRequestError(error);
-@@ -105,16 +106,18 @@
+@@ -105,16 +106,18 @@ const getChunk = function(file, start, length) {
    }
    return Promise.resolve(new Blob([file.slice(start, start + length)], { type: "application/octet-stream" }));
  };
@@ -941,7 +96,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
    const headers = customHeaders;
    if (destinationFile) {
      headers.Destination = destinationFile;
-@@ -122,6 +125,7 @@
+@@ -122,6 +125,7 @@ const initChunkWorkspace = async function(destinationFile = void 0, retries = 5,
    await axios__default.default.request({
      method: "MKCOL",
      url,
@@ -949,7 +104,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
      headers,
      "axios-retry": {
        retries,
-@@ -140,10 +144,8 @@
+@@ -140,10 +144,8 @@ const getMaxChunksSize = function(fileSize = void 0) {
    if (maxChunkSize <= 0) {
      return 0;
    }
@@ -962,7 +117,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
    if (fileSize === void 0) {
      return minimumChunkSize;
    }
-@@ -170,9 +172,10 @@
+@@ -170,9 +172,10 @@ class Upload {
    _controller;
    _response = null;
    constructor(source, chunked = false, size, file) {
@@ -975,7 +130,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
      this._chunks = this._isChunked ? chunks : 1;
      this._size = size;
      this._file = file;
-@@ -210,7 +213,7 @@
+@@ -210,7 +213,7 @@ class Upload {
     */
    set uploaded(length) {
      if (length >= this._size) {
@@ -984,7 +139,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
        this._uploaded = this._size;
        return;
      }
-@@ -239,6 +242,7 @@
+@@ -239,6 +242,7 @@ class Upload {
     * Cancel any ongoing requests linked to this upload
     */
    cancel() {
@@ -992,7 +147,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
      this._controller.abort();
      this._status = 4;
    }
-@@ -247,13 +251,18 @@
+@@ -247,13 +251,18 @@ class Upload {
   * SPDX-FileCopyrightText: 2024 Nextcloud GmbH and Nextcloud contributors
   * SPDX-License-Identifier: AGPL-3.0-or-later
   */
@@ -1014,18 +169,13 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
    constructor(path2) {
      super([], paths.basename(path2), { type: "httpd/unix-directory", lastModified: 0 });
      this._children = /* @__PURE__ */ new Map();
-@@ -283,26 +292,43 @@
+@@ -283,26 +292,43 @@ class Directory extends File {
     * Add multiple children at once
     * @param files The files to add
     */
 -  async addChildren(files2) {
 -    for (const file of files2) {
 -      await this.addChild(file);
--    }
--  }
--  /**
--   * Add a child to the directory.
--   * If it is a nested child the parents will be created if not already exist.
 +  async addChildren(files, onReadError, signal) {
 +    for (const file of files) {
 +      signal?.throwIfAborted();
@@ -1036,9 +186,11 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
 +        if (!onReadError) throw error;
 +        onReadError(joinUploadPath(this._path, file.name), file, error);
 +      }
-+    }
-+  }
-+  /**
+     }
+   }
+   /**
+-   * Add a child to the directory.
+-   * If it is a nested child the parents will be created if not already exist.
 +   * Add a child and recursively read all pages of each directory.
     * @param file The child to add
     */
@@ -1047,7 +199,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
      const rootPath = this._path && `${this._path}/`;
      if (isFileSystemFileEntry(file)) {
 -      file = await new Promise((resolve, reject) => file.file(resolve, reject));
-+      file = await waitForUploadValue(new Promise((resolve, reject) => file.file(resolve, reject)), signal);
++      file = await readFileEntry(file, signal);
      } else if (isFileSystemDirectoryEntry(file)) {
        const reader = file.createReader();
 -      const entries = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
@@ -1070,7 +222,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
        return;
      }
      file = file;
-@@ -320,10 +346,10 @@
+@@ -320,10 +346,10 @@ class Directory extends File {
        } else {
          const base = relPath.slice(0, relPath.indexOf("/"));
          if (this._children.has(base)) {
@@ -1083,7 +235,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
            this._children.set(base, child);
          }
        }
-@@ -503,6 +529,46 @@
+@@ -503,6 +529,60 @@ var UploaderStatus = /* @__PURE__ */ ((UploaderStatus2) => {
    UploaderStatus2[UploaderStatus2["PAUSED"] = 2] = "PAUSED";
    return UploaderStatus2;
  })(UploaderStatus || {});
@@ -1101,6 +253,20 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
 +}
 +function uploadErrorMessage(error) {
 +  return error?.message ?? (typeof error === "string" ? error : t("Failed to upload the file"));
++}
++async function readFileEntry(entry, signal) {
++  const read = () => {
++    signal?.throwIfAborted();
++    return waitForUploadValue(new Promise((resolve, reject) => entry.file(resolve, reject)), signal);
++  };
++  try {
++    return await read();
++  } catch (error) {
++    signal?.throwIfAborted();
++    if (error?.name !== "NotReadableError") throw error;
++    await waitForUploadValue(new Promise((resolve) => setTimeout(resolve, 100)), signal);
++    return read();
++  }
 +}
 +async function waitForUploadValue(selection, signal) {
 +  if (!signal) return selection;
@@ -1130,7 +296,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
  class Uploader {
    // Initialized via setter in the constructor
    _destinationFolder;
-@@ -717,125 +783,204 @@
+@@ -717,125 +797,205 @@ class Uploader {
     * }
     * ```
     */
@@ -1299,9 +465,6 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
          }
        });
 -    });
--  }
--  // Helper for uploading directories (recursively)
--  uploadDirectory(destination, directory, callback, client) {
 +      currentUpload.status = Status.FINISHED;
 +      return currentUpload;
 +    } catch (error) {
@@ -1311,7 +474,9 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
 +      this._notifyAll(currentUpload);
 +      this.updateStats();
 +    }
-+  }
+   }
+-  // Helper for uploading directories (recursively)
+-  uploadDirectory(destination, directory, callback, client) {
 +  async uploadDirectory(destination, relativePath, directory, callback, client, batch) {
      const folderPath = path.normalize(`${destination}/${directory.name}`).replace(/\/$/, "");
 -    return new PCancelable__default.default(async (resolve, reject, onCancel) => {
@@ -1319,6 +484,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
 -      onCancel(() => abort.abort());
 -      const selectedForUpload = await callback(directory.children, folderPath);
 +    const signal = batch.abort.signal;
++    if (directory.readError && directory.children.length === 0) return;
 +    const children = directory.children.map((node) => ({ path: joinUploadPath(relativePath, node.name), node }));
 +    let selectedForUpload;
 +    try {
@@ -1372,6 +538,10 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
 +      batch.publishTree(path, node, "queued");
 +      if (signal.aborted) {
 +        batch.publishTree(path, node, "cancelled");
++        return;
++      }
++      if (node instanceof Directory) {
++        await this.uploadDirectory(folderPath, path, node, callback, client, batch);
          return;
        }
 -      const directories = [];
@@ -1381,14 +551,17 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
 -        uploads.forEach((upload2) => upload2.cancel());
 -      });
 -      logger.debug("Start directory upload", { directory });
-+      if (node instanceof Directory) {
-+        await this.uploadDirectory(folderPath, path, node, callback, client, batch);
-+        return;
-+      }
        try {
 -        if (directory.name) {
 -          uploads.push(this.createDirectory(destination, directory, client));
 -          await uploads.at(-1);
+-        }
+-        for (const node of selectedForUpload) {
+-          if (node instanceof Directory) {
+-            directories.push(this.uploadDirectory(folderPath, node, callback, client));
+-          } else {
+-            uploads.push(this.upload(`${folderPath}/${node.name}`, node));
+-          }
 +        const upload = this.upload(joinUploadPath(folderPath, node.name), node, batch.root, undefined, ({ status, ...progress }) => {
 +          batch.publish(path, node, status, progress);
 +        }, { batchId: batch.batchId, path });
@@ -1399,13 +572,6 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
 +        } finally {
 +          signal.removeEventListener("abort", cancel);
          }
--        for (const node of selectedForUpload) {
--          if (node instanceof Directory) {
--            directories.push(this.uploadDirectory(folderPath, node, callback, client));
--          } else {
--            uploads.push(this.upload(`${folderPath}/${node.name}`, node));
--          }
--        }
 -        const resolvedUploads = await Promise.all(uploads);
 -        const resolvedDirectoryUploads = await Promise.all(directories);
 -        resolve([resolvedUploads, ...resolvedDirectoryUploads].flat());
@@ -1435,7 +601,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
        }
      });
    }
-@@ -846,170 +991,172 @@
+@@ -846,170 +1006,172 @@ class Uploader {
     * @param {string} root the root folder to upload to
     * @param retries number of retries
     */
@@ -1513,7 +679,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
 +      };
 +      const run = async () => {
 +        const file = isFileSystemFileEntry(fileHandle)
-+          ? await waitForUploadValue(new Promise((resolveFile, rejectFile) => fileHandle.file(resolveFile, rejectFile)), signal)
++          ? await readFileEntry(fileHandle, signal)
 +          : fileHandle;
 +        signal.throwIfAborted();
 +        const supportsPublicChunking = capabilities.getCapabilities().dav?.public_shares_chunking ?? false;
@@ -1641,6 +807,10 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
 -              }
 -              upload2.status = Status.FAILED;
 -              reject(t("Failed to assemble the chunks together"));
+-            }
+-            axios__default.default.request({
+-              method: "DELETE",
+-              url: `${tempUrl}`
 +          });
 +        } else {
 +          await enqueueUploadRequest(this._jobQueue, signal, async () => {
@@ -1662,7 +832,9 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
 +                report("retrying");
 +              },
 +              headers: { ...fileHeaders, "Content-Type": file.type }
-+            });
+             });
+-          } finally {
+-            this._notifyAll(upload2);
 +          });
 +        }
 +        upload.uploaded = file.size;
@@ -1678,19 +850,6 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
 +          if (upload) {
 +            if (error?.response) upload.response = error.response;
 +            upload.status = cancelled ? Status.CANCELLED : Status.FAILED;
-+          }
-+          if (tempUrl) {
-+            try {
-+              await axios__default.default.request({ method: "DELETE", url: tempUrl, headers });
-+            } catch (cleanupError) {
-+              logger.debug("Could not clean up temporary upload workspace", { error: cleanupError, url: tempUrl });
-             }
--            axios__default.default.request({
--              method: "DELETE",
--              url: `${tempUrl}`
--            });
--          } finally {
--            this._notifyAll(upload2);
            }
 -        };
 -        this._jobQueue.add(request);
@@ -1728,14 +887,19 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
 -              upload2.status = Status.CANCELLED;
 -              reject(new UploadCancelledError(error));
 -              return;
--            }
++          if (tempUrl) {
++            try {
++              await axios__default.default.request({ method: "DELETE", url: tempUrl, headers });
++            } catch (cleanupError) {
++              logger.debug("Could not clean up temporary upload workspace", { error: cleanupError, url: tempUrl });
+             }
 -            if (error?.response) {
 -              upload2.response = error.response;
 -            }
 -            upload2.status = Status.FAILED;
 -            logger.error(`Failed uploading ${file.name}`, { error, file, upload: upload2 });
 -            reject(t("Failed to upload the file"));
--          }
+           }
 -          this._notifyAll(upload2);
 -        };
 -        this._jobQueue.add(request);
@@ -1757,7 +921,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
    }
    /**
     * Create modification time headers if valid value is available.
-@@ -1066,6 +1213,7 @@
+@@ -1066,6 +1228,7 @@ async function openConflictPicker(dirname, conflicts, content, options) {
            dirname,
            conflicts,
            content,
@@ -1765,7 +929,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
            recursiveUpload: options?.recursive === true
          },
          on: {
-@@ -1118,7 +1266,7 @@
+@@ -1118,7 +1281,7 @@ function uploadConflictHandler(contentsCallback) {
        const content = await contentsCallback(path2).catch(() => []);
        const conflicts = getConflicts(nodes, content);
        if (conflicts.length > 0) {
@@ -1774,7 +938,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
          nodes = [
            ...nodes.filter((node) => !conflicts.includes(node)),
            ...selected,
-@@ -1137,7 +1285,7 @@
+@@ -1137,7 +1300,7 @@ function uploadConflictHandler(contentsCallback) {
            }
            let newName = await showInvalidFilenameDialog(error);
            if (newName !== false) {
@@ -1783,7 +947,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
              Object.defineProperty(file, "name", { value: newName });
              filesToUpload.push(file);
            }
-@@ -1423,10 +1571,7 @@
+@@ -1423,10 +1586,7 @@ const _sfc_main = Vue.defineComponent({
        return this.queue.some((upload2) => upload2.status !== Status.CANCELLED);
      },
      isOnlyAssembling() {
@@ -1795,7 +959,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
      },
      isPaused() {
        return this.uploadManager.info?.status === UploaderStatus.PAUSED;
-@@ -1516,8 +1661,10 @@
+@@ -1516,8 +1676,10 @@ const _sfc_main = Vue.defineComponent({
      async onPick() {
        const input = this.$refs.input;
        const files2 = input.files ? Array.from(input.files) : [];
@@ -1807,66 +971,925 @@ diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-6iBwlHfE.cjs b/nod
        } catch (error) {
          logger.debug("Error while uploading", { error });
        } finally {
-diff --git a/node_modules/@nextcloud/upload/dist/chunks/ConflictPicker-BRRUCIWm.mjs b/node_modules/@nextcloud/upload/dist/chunks/ConflictPicker-BRRUCIWm.mjs
---- a/node_modules/@nextcloud/upload/dist/chunks/ConflictPicker-BRRUCIWm.mjs
-+++ b/node_modules/@nextcloud/upload/dist/chunks/ConflictPicker-BRRUCIWm.mjs
-@@ -428,6 +428,7 @@
-       type: Array,
-       required: true
-     },
-+    reservedNames: { type: Array, default: () => [] },
-     /** New files being moved/uploaded */
-     conflicts: {
-       type: Array,
-@@ -582,7 +583,7 @@
+diff --git a/node_modules/@nextcloud/upload/dist/chunks/index-SPoS3_zU.mjs b/node_modules/@nextcloud/upload/dist/chunks/index-SPoS3_zU.mjs
+index 6b160e7..a5827f3 100644
+--- a/node_modules/@nextcloud/upload/dist/chunks/index-SPoS3_zU.mjs
++++ b/node_modules/@nextcloud/upload/dist/chunks/index-SPoS3_zU.mjs
+@@ -73,10 +73,11 @@ async function uploadData(url, uploadData2, uploadOptions) {
+       retries: options.retries,
+       retryDelay: (retryCount, error) => exponentialDelay(retryCount, error, 1e3),
+       retryCondition(error) {
+-        if (error.status === 507) {
++        const status = uploadHttpStatus(error);
++        if (status === 507) {
+           return false;
+         }
+-        if (error.status === 423) {
++        if (status === 423) {
+           return true;
+         }
+         return isNetworkOrIdempotentRequestError(error);
+@@ -91,16 +92,18 @@ const getChunk = function(file, start, length) {
+   }
+   return Promise.resolve(new Blob([file.slice(start, start + length)], { type: "application/octet-stream" }));
+ };
+-const initChunkWorkspace = async function(destinationFile = void 0, retries = 5, isPublic = false, customHeaders = {}) {
++const getChunkWorkspaceUrl = function(isPublic) {
+   let chunksWorkspace;
+   if (isPublic) {
+     chunksWorkspace = `${getBaseUrl()}/public.php/dav/uploads/${getSharingToken()}`;
+   } else {
+     chunksWorkspace = generateRemoteUrl(`dav/uploads/${getCurrentUser()?.uid}`);
+   }
+-  const hash = [...Array(16)].map(() => Math.floor(Math.random() * 16).toString(16)).join("");
++  const hash = newUploadId();
+   const tempWorkspace = `web-file-upload-${hash}`;
+-  const url = `${chunksWorkspace}/${tempWorkspace}`;
++  return `${chunksWorkspace}/${tempWorkspace}`;
++};
++const initChunkWorkspace = async function(url, destinationFile, retries, customHeaders, signal) {
+   const headers = customHeaders;
+   if (destinationFile) {
+     headers.Destination = destinationFile;
+@@ -108,6 +111,7 @@ const initChunkWorkspace = async function(destinationFile = void 0, retries = 5,
+   await axios.request({
+     method: "MKCOL",
+     url,
++    signal,
+     headers,
+     "axios-retry": {
+       retries,
+@@ -126,10 +130,8 @@ const getMaxChunksSize = function(fileSize = void 0) {
+   if (maxChunkSize <= 0) {
+     return 0;
+   }
+-  if (!Number(maxChunkSize)) {
+-    return 10 * 1024 * 1024;
+-  }
+-  const minimumChunkSize = Math.max(Number(maxChunkSize), 5 * 1024 * 1024);
++  const configured = Number(maxChunkSize);
++  const minimumChunkSize = Number.isFinite(configured) ? Math.max(configured, 5 * 1024 * 1024) : 10 * 1024 * 1024;
+   if (fileSize === void 0) {
+     return minimumChunkSize;
+   }
+@@ -156,9 +158,10 @@ class Upload {
+   _controller;
+   _response = null;
+   constructor(source, chunked = false, size, file) {
+-    const chunks = Math.min(getMaxChunksSize() > 0 ? Math.ceil(size / getMaxChunksSize()) : 1, 1e4);
++    const maxChunkSize = getMaxChunksSize(size);
++    const chunks = maxChunkSize > 0 ? Math.max(1, Math.ceil(size / maxChunkSize)) : 1;
+     this._source = source;
+-    this._isChunked = chunked && getMaxChunksSize() > 0 && chunks > 1;
++    this._isChunked = chunked && maxChunkSize > 0;
+     this._chunks = this._isChunked ? chunks : 1;
+     this._size = size;
+     this._file = file;
+@@ -196,7 +199,7 @@ class Upload {
+    */
+   set uploaded(length) {
+     if (length >= this._size) {
+-      this._status = this._isChunked ? 2 : 3;
++      this._status = this._isChunked ? Status.UPLOADING : Status.FINISHED;
+       this._uploaded = this._size;
+       return;
+     }
+@@ -225,6 +228,7 @@ class Upload {
+    * Cancel any ongoing requests linked to this upload
+    */
+   cancel() {
++    if (this._status >= Status.ASSEMBLING) return;
+     this._controller.abort();
+     this._status = 4;
+   }
+@@ -233,13 +237,18 @@ class Upload {
+  * SPDX-FileCopyrightText: 2024 Nextcloud GmbH and Nextcloud contributors
+  * SPDX-License-Identifier: AGPL-3.0-or-later
+  */
+-const isFileSystemDirectoryEntry = (o) => "FileSystemDirectoryEntry" in window && o instanceof FileSystemDirectoryEntry;
+-const isFileSystemFileEntry = (o) => "FileSystemFileEntry" in window && o instanceof FileSystemFileEntry;
+-const isFileSystemEntry = (o) => "FileSystemEntry" in window && o instanceof FileSystemEntry;
++const hasEntryShape = (o) => typeof o === "object" && o !== null
++  && typeof o.isFile === "boolean" && typeof o.isDirectory === "boolean" && typeof o.fullPath === "string";
++const isFileSystemDirectoryEntry = (o) => ("FileSystemDirectoryEntry" in window && o instanceof FileSystemDirectoryEntry)
++  || (hasEntryShape(o) && o.isDirectory && typeof o.createReader === "function");
++const isFileSystemFileEntry = (o) => ("FileSystemFileEntry" in window && o instanceof FileSystemFileEntry)
++  || (hasEntryShape(o) && o.isFile && typeof o.file === "function");
++const isFileSystemEntry = (o) => ("FileSystemEntry" in window && o instanceof FileSystemEntry) || hasEntryShape(o);
+ class Directory extends File {
+   _originalName;
+   _path;
+   _children;
++  readError;
+   constructor(path) {
+     super([], basename(path), { type: "httpd/unix-directory", lastModified: 0 });
+     this._children = /* @__PURE__ */ new Map();
+@@ -269,26 +278,43 @@ class Directory extends File {
+    * Add multiple children at once
+    * @param files The files to add
+    */
+-  async addChildren(files) {
++  async addChildren(files, onReadError, signal) {
+     for (const file of files) {
+-      await this.addChild(file);
++      signal?.throwIfAborted();
++      try {
++        await this.addChild(file, onReadError, signal);
++      } catch (error) {
++        signal?.throwIfAborted();
++        if (!onReadError) throw error;
++        onReadError(joinUploadPath(this._path, file.name), file, error);
++      }
+     }
+   }
+   /**
+-   * Add a child to the directory.
+-   * If it is a nested child the parents will be created if not already exist.
++   * Add a child and recursively read all pages of each directory.
+    * @param file The child to add
+    */
+-  async addChild(file) {
++  async addChild(file, onReadError, signal) {
+     const rootPath = this._path && `${this._path}/`;
+     if (isFileSystemFileEntry(file)) {
+-      file = await new Promise((resolve, reject) => file.file(resolve, reject));
++      file = await readFileEntry(file, signal);
+     } else if (isFileSystemDirectoryEntry(file)) {
+       const reader = file.createReader();
+-      const entries = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+       const child = new Directory(`${rootPath}${file.name}`);
+-      await child.addChildren(entries);
+       this._children.set(file.name, child);
++      try {
++        while (true) {
++          signal?.throwIfAborted();
++          const entries = await waitForUploadValue(new Promise((resolve, reject) => reader.readEntries(resolve, reject)), signal);
++          if (entries.length === 0) break;
++          await child.addChildren(entries, onReadError, signal);
++        }
++      } catch (error) {
++        signal?.throwIfAborted();
++        if (!onReadError) throw error;
++        child.readError = error;
++        onReadError(joinUploadPath(this._path, file.name), file, error);
++      }
+       return;
+     }
+     file = file;
+@@ -306,10 +332,10 @@ class Directory extends File {
+       } else {
+         const base = relPath.slice(0, relPath.indexOf("/"));
+         if (this._children.has(base)) {
+-          await this._children.get(base).addChild(file);
++          await this._children.get(base).addChild(file, onReadError, signal);
+         } else {
+           const child = new Directory(`${rootPath}${base}`);
+-          await child.addChild(file);
++          await child.addChild(file, onReadError, signal);
+           this._children.set(base, child);
+         }
+       }
+@@ -489,6 +515,60 @@ var UploaderStatus = /* @__PURE__ */ ((UploaderStatus2) => {
+   UploaderStatus2[UploaderStatus2["PAUSED"] = 2] = "PAUSED";
+   return UploaderStatus2;
+ })(UploaderStatus || {});
++function newUploadId() {
++  return crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
++}
++function joinUploadPath(parent, name) {
++  return [parent, name].filter(Boolean).join("/").replace(/^\/+/, "");
++}
++function uploadHttpStatus(error) {
++  return error?.response?.status ?? error?.status;
++}
++function isUploadCancellation(error) {
++  return isCancel(error) || error instanceof UploadCancelledError || error?.name === "AbortError";
++}
++function uploadErrorMessage(error) {
++  return error?.message ?? (typeof error === "string" ? error : t("Failed to upload the file"));
++}
++async function readFileEntry(entry, signal) {
++  const read = () => {
++    signal?.throwIfAborted();
++    return waitForUploadValue(new Promise((resolve, reject) => entry.file(resolve, reject)), signal);
++  };
++  try {
++    return await read();
++  } catch (error) {
++    signal?.throwIfAborted();
++    if (error?.name !== "NotReadableError") throw error;
++    await waitForUploadValue(new Promise((resolve) => setTimeout(resolve, 100)), signal);
++    return read();
++  }
++}
++async function waitForUploadValue(selection, signal) {
++  if (!signal) return selection;
++  const { promise, reject } = Promise.withResolvers();
++  const cancel = () => reject(signal.reason);
++  signal.addEventListener("abort", cancel, { once: true });
++  try {
++    if (signal.aborted) cancel();
++    return await Promise.race([selection, promise]);
++  } finally {
++    signal.removeEventListener("abort", cancel);
++  }
++}
++function enqueueUploadRequest(queue, signal, request) {
++  signal.throwIfAborted();
++  const queued = new AbortController();
++  const cancelQueued = () => queued.abort(signal.reason);
++  const detach = () => signal.removeEventListener("abort", cancelQueued);
++  signal.addEventListener("abort", cancelQueued, { once: true });
++  return queue.add(() => {
++    // Once scheduled, the request owns its signal and must finish settling before cleanup.
++    detach();
++    signal.throwIfAborted();
++    return request();
++  }, { signal: queued.signal }).finally(detach);
++}
+ class Uploader {
+   // Initialized via setter in the constructor
+   _destinationFolder;
+@@ -703,125 +783,205 @@ class Uploader {
+    * }
+    * ```
+    */
+-  batchUpload(destination, files, callback) {
+-    if (!callback) {
+-      callback = async (files2) => files2;
+-    }
+-    return new PCancelable(async (resolve, reject, onCancel) => {
++  batchUpload(destination, filesToUpload, callback = async (nodes) => nodes) {
++    const root = this.root;
++    const target = `${root.replace(/\/$/, "")}/${destination.replace(/^\//, "")}`;
++    const batchId = newUploadId();
++    const abort = new AbortController();
++    const results = [];
++    const errors = [];
++    const entries = new Map();
++    const publish = (path, node, status, progress = {}) => {
++      if (!path) return;
++      const previous = entries.get(path);
++      if (status === "queued" && previous) return;
++      const detail = {
++        batchId,
++        path,
++        destination: target,
++        kind: node instanceof Directory || node.isDirectory ? "directory" : "file",
++        size: node instanceof Directory || node.isDirectory ? 0 : (node.size ?? 0),
++        uploaded: previous?.uploaded ?? 0,
++        ...progress,
++        status
++      };
++      if (previous?.status === status && previous?.uploaded === detail.uploaded && previous?.error === detail.error) return;
++      entries.set(path, detail);
++      this.eta.dispatchEvent(new CustomEvent("upload-batch-entry", { detail }));
++    };
++    const publishTree = (path, node, status, progress) => {
++      publish(path, node, status, progress);
++      if (node instanceof Directory) {
++        for (const child of node.children) {
++          publishTree(joinUploadPath(path, child.name), child, status, progress);
++        }
++      }
++    };
++    return new PCancelable((resolve, reject, onCancel) => {
++      onCancel.shouldReject = false;
++      onCancel(() => abort.abort(new UploadCancelledError()));
+       const rootFolder = new Directory("");
+-      await rootFolder.addChildren(files);
+-      const target = `${this.root.replace(/\/$/, "")}/${destination.replace(/^\//, "")}`;
+-      const upload2 = new Upload(target, false, 0, rootFolder);
+-      upload2.status = Status.UPLOADING;
+-      this._uploadQueue.push(upload2);
+-      logger.debug("Starting new batch upload", { target });
+-      try {
+-        const client = davGetClient(this.root, this._customHeaders);
+-        const promise = this.uploadDirectory(destination, rootFolder, callback, client);
+-        onCancel(() => promise.cancel());
+-        const uploads = await promise;
+-        upload2.status = Status.FINISHED;
+-        resolve(uploads);
+-      } catch (error) {
+-        if (isCancel(error) || error instanceof UploadCancelledError) {
+-          logger.info("Upload cancelled by user", { error });
+-          upload2.status = Status.CANCELLED;
+-          reject(new UploadCancelledError(error));
+-        } else {
+-          logger.error("Error in batch upload", { error });
+-          upload2.status = Status.FAILED;
++      const batchUpload = new Upload(target, false, 0, rootFolder);
++      this._uploadQueue.push(batchUpload);
++      batchUpload.signal.addEventListener("abort", () => abort.abort(new UploadCancelledError()), { once: true });
++      const batch = { batchId, root, abort, publish, publishTree, errors, results };
++      const run = async () => {
++        for (const file of filesToUpload) publish(joinUploadPath("", file.webkitRelativePath || file.name), file, "queued");
++        try {
++          await rootFolder.addChildren(filesToUpload, (path, node, error) => {
++            errors.push(error);
++            publish(path, node, "failed", { error: uploadErrorMessage(error) });
++          }, abort.signal);
++        } finally {
++          publishTree("", rootFolder, "queued");
++        }
++        batchUpload.status = Status.UPLOADING;
++        const { origin } = new URL(root);
++        const client = davGetClient(origin + encodePath(root.slice(origin.length)), this._customHeaders);
++        await this.uploadDirectory(destination, "", rootFolder, callback, client, batch);
++        if (abort.signal.aborted) throw abort.signal.reason;
++        if (errors.length > 0) throw new AggregateError(errors, t("Failed to upload the file"));
++        batchUpload.status = Status.FINISHED;
++      };
++      const settle = async () => {
++        try {
++          await run();
++          resolve(results);
++        } catch (error) {
++          const cancelled = isUploadCancellation(error);
++          batchUpload.status = cancelled ? Status.CANCELLED : Status.FAILED;
++          for (const entry of entries.values()) {
++            if (entry.status === "queued") {
++              const detail = { ...entry, status: cancelled ? "cancelled" : "blocked" };
++              this.eta.dispatchEvent(new CustomEvent("upload-batch-entry", { detail }));
++            }
++          }
+           reject(error);
++        } finally {
++          this.finishUploadBatch(batchUpload);
++          this._notifyAll(batchUpload);
++          this.eta.dispatchEvent(new CustomEvent("upload-batch-complete", { detail: { batchId } }));
+         }
+-      } finally {
+-        this._uploadQueue.splice(this._uploadQueue.indexOf(upload2), 1);
+-        this._notifyAll(upload2);
+-        this.updateStats();
+-      }
++      };
++      void settle();
+     });
+   }
+-  /**
+-   * Helper to create a directory wrapped inside an Upload class
+-   * @param destination Destination where to create the directory
+-   * @param directory The directory to create
+-   * @param client The cached WebDAV client
+-   */
+-  createDirectory(destination, directory, client) {
+-    const folderPath = normalize(`${destination}/${directory.name}`).replace(/\/$/, "");
+-    const rootPath = `${this.root.replace(/\/$/, "")}/${folderPath.replace(/^\//, "")}`;
+-    if (!directory.name) {
+-      throw new Error("Can not create empty directory");
+-    }
++  async createDirectory(folderPath, directory, client, batch) {
++    const rootPath = `${batch.root.replace(/\/$/, "")}/${folderPath.replace(/^\//, "")}`;
+     const currentUpload = new Upload(rootPath, false, 0, directory);
+     this._uploadQueue.push(currentUpload);
+-    return new PCancelable(async (resolve, reject, onCancel) => {
+-      const abort = new AbortController();
+-      onCancel(() => abort.abort());
+-      currentUpload.signal.addEventListener("abort", () => reject(t("Upload has been cancelled")));
+-      await this._jobQueue.add(async () => {
++    const signal = AbortSignal.any([batch.abort.signal, currentUpload.signal]);
++    try {
++      await enqueueUploadRequest(this._jobQueue, signal, async () => {
+         currentUpload.status = Status.UPLOADING;
+         try {
+-          await client.createDirectory(folderPath, { signal: abort.signal });
+-          resolve(currentUpload);
++          await client.createDirectory(folderPath, { signal });
+         } catch (error) {
+-          if (isCancel(error) || error instanceof UploadCancelledError) {
+-            currentUpload.status = Status.CANCELLED;
+-            reject(new UploadCancelledError(error));
+-          } else if (error && typeof error === "object" && "status" in error && error.status === 405) {
+-            logger.debug("Directory already exists, writing into it", { directory: directory.name });
+-            currentUpload.status = Status.FINISHED;
+-            resolve(currentUpload);
+-          } else {
+-            currentUpload.status = Status.FAILED;
+-            reject(error);
+-          }
+-        } finally {
+-          this._notifyAll(currentUpload);
+-          this.updateStats();
++          if (uploadHttpStatus(error) !== 405) throw error;
++          // MKCOL also fails if a file occupies the requested name.
++          const stat = await client.stat(folderPath, { signal });
++          if (stat.type !== "directory") throw error;
+         }
+       });
+-    });
++      currentUpload.status = Status.FINISHED;
++      return currentUpload;
++    } catch (error) {
++      currentUpload.status = signal.aborted || isUploadCancellation(error) ? Status.CANCELLED : Status.FAILED;
++      throw error;
++    } finally {
++      this._notifyAll(currentUpload);
++      this.updateStats();
++    }
+   }
+-  // Helper for uploading directories (recursively)
+-  uploadDirectory(destination, directory, callback, client) {
++  async uploadDirectory(destination, relativePath, directory, callback, client, batch) {
+     const folderPath = normalize(`${destination}/${directory.name}`).replace(/\/$/, "");
+-    return new PCancelable(async (resolve, reject, onCancel) => {
+-      const abort = new AbortController();
+-      onCancel(() => abort.abort());
+-      const selectedForUpload = await callback(directory.children, folderPath);
++    const signal = batch.abort.signal;
++    if (directory.readError && directory.children.length === 0) return;
++    const children = directory.children.map((node) => ({ path: joinUploadPath(relativePath, node.name), node }));
++    let selectedForUpload;
++    try {
++      signal.throwIfAborted();
++      // Calling the callback may open an interactive conflict dialog.
++      selectedForUpload = await waitForUploadValue(callback(directory.children, folderPath), signal);
+       if (selectedForUpload === false) {
+-        logger.debug("Upload canceled by user", { directory });
+-        reject(new UploadCancelledError("Conflict resolution cancelled by user"));
++        batch.abort.abort(new UploadCancelledError());
++        throw signal.reason;
++      }
++      signal.throwIfAborted();
++    } catch (error) {
++      const status = signal.aborted || isUploadCancellation(error) ? "cancelled" : "failed";
++      if (status === "failed") batch.errors.push(error);
++      batch.publish(relativePath, directory, status, { error: uploadErrorMessage(error) });
++      for (const { path, node } of children) {
++        batch.publishTree(path, node, status === "cancelled" ? "cancelled" : "blocked");
++      }
++      return;
++    }
++    const selectedPaths = new Set(selectedForUpload.map((node) => joinUploadPath(relativePath, node.name)));
++    for (const { path, node } of children) {
++      if (!selectedPaths.has(path)) batch.publishTree(path, node, "skipped");
++    }
++    if (selectedForUpload.length === 0 && children.length > 0) {
++      if (!directory.readError) batch.publish(relativePath, directory, "skipped");
++      return;
++    }
++    if (directory.name) {
++      try {
++        if (!directory.readError) batch.publish(relativePath, directory, "uploading");
++        batch.results.push(await this.createDirectory(folderPath, directory, client, batch));
++        if (!directory.readError) batch.publish(relativePath, directory, "finished");
++      } catch (error) {
++        const status = signal.aborted || isUploadCancellation(error) ? "cancelled" : "failed";
++        if (status === "failed") batch.errors.push(error);
++        batch.publish(relativePath, directory, status, { error: uploadErrorMessage(error) });
++        for (const node of selectedForUpload) {
++          batch.publishTree(joinUploadPath(relativePath, node.name), node, status === "cancelled" ? "cancelled" : "blocked");
++        }
+         return;
+-      } else if (selectedForUpload.length === 0 && directory.children.length > 0) {
+-        logger.debug("Skipping directory, as all files were skipped by user", { directory });
+-        resolve([]);
++      }
++    }
++    const childrenResults = await Promise.allSettled(selectedForUpload.map(async (node) => {
++      const path = joinUploadPath(relativePath, node.name);
++      batch.publishTree(path, node, "queued");
++      if (signal.aborted) {
++        batch.publishTree(path, node, "cancelled");
++        return;
++      }
++      if (node instanceof Directory) {
++        await this.uploadDirectory(folderPath, path, node, callback, client, batch);
          return;
        }
-       const selectedOldNames = this.oldSelected.map((node) => node.basename);
--      const directoryContent = this.content.map((node) => node.basename);
-+      const directoryContent = [...this.content.map((node) => node.basename), ...this.reservedNames];
-       const renamed = [];
-       const toRename = this.newSelected.filter((node) => {
-         const name = node instanceof File || isFileSystemEntry(node) ? node.name : node.basename;
-@@ -592,6 +593,7 @@
-         toRename.forEach((file) => {
-           const name = file instanceof File || isFileSystemEntry(file) ? file.name : file.basename;
-           const newName = getUniqueName(name, directoryContent);
-+          directoryContent.push(newName);
-           if (file instanceof File || isFileSystemEntry(file)) {
-             Object.defineProperty(file, "name", { value: newName });
-             renamed.push(file);
-diff --git a/node_modules/@nextcloud/upload/dist/chunks/ConflictPicker-BK_g1i6T.cjs b/node_modules/@nextcloud/upload/dist/chunks/ConflictPicker-BK_g1i6T.cjs
---- a/node_modules/@nextcloud/upload/dist/chunks/ConflictPicker-BK_g1i6T.cjs
-+++ b/node_modules/@nextcloud/upload/dist/chunks/ConflictPicker-BK_g1i6T.cjs
-@@ -435,6 +435,7 @@
-       type: Array,
-       required: true
-     },
-+    reservedNames: { type: Array, default: () => [] },
-     /** New files being moved/uploaded */
-     conflicts: {
-       type: Array,
-@@ -589,7 +590,7 @@
-         return;
+-      const directories = [];
+-      const uploads = [];
+-      abort.signal.addEventListener("abort", () => {
+-        directories.forEach((upload2) => upload2.cancel());
+-        uploads.forEach((upload2) => upload2.cancel());
+-      });
+-      logger.debug("Start directory upload", { directory });
+       try {
+-        if (directory.name) {
+-          uploads.push(this.createDirectory(destination, directory, client));
+-          await uploads.at(-1);
+-        }
+-        for (const node of selectedForUpload) {
+-          if (node instanceof Directory) {
+-            directories.push(this.uploadDirectory(folderPath, node, callback, client));
+-          } else {
+-            uploads.push(this.upload(`${folderPath}/${node.name}`, node));
+-          }
++        const upload = this.upload(joinUploadPath(folderPath, node.name), node, batch.root, undefined, ({ status, ...progress }) => {
++          batch.publish(path, node, status, progress);
++        }, { batchId: batch.batchId, path });
++        const cancel = () => upload.cancel();
++        signal.addEventListener("abort", cancel, { once: true });
++        try {
++          batch.results.push(await upload);
++        } finally {
++          signal.removeEventListener("abort", cancel);
+         }
+-        const resolvedUploads = await Promise.all(uploads);
+-        const resolvedDirectoryUploads = await Promise.all(directories);
+-        resolve([resolvedUploads, ...resolvedDirectoryUploads].flat());
+-      } catch (e) {
+-        abort.abort(e);
+-        reject(e);
++      } catch (error) {
++        const cancelled = isUploadCancellation(error);
++        if (!cancelled) batch.errors.push(error);
++        batch.publish(path, node, cancelled ? "cancelled" : "failed", { error: uploadErrorMessage(error) });
++      }
++    }));
++    for (const result of childrenResults) {
++      if (result.status === "rejected") batch.errors.push(result.reason);
++    }
++  }
++  finishUploadBatch(marker) {
++    const index = this._uploadQueue.indexOf(marker);
++    if (index >= 0) this._uploadQueue.splice(index, 1);
++    this.updateStats();
++    this.resetWhenIdle();
++  }
++  resetWhenIdle() {
++    void this._jobQueue.onIdle().then(() => {
++      if (this._jobQueue.pending === 0 && this._jobQueue.size === 0 && !this._uploadQueue.some((upload) => upload.status < Status.FINISHED)) {
++        this.reset();
        }
-       const selectedOldNames = this.oldSelected.map((node) => node.basename);
--      const directoryContent = this.content.map((node) => node.basename);
-+      const directoryContent = [...this.content.map((node) => node.basename), ...this.reservedNames];
-       const renamed = [];
-       const toRename = this.newSelected.filter((node) => {
-         const name = node instanceof File || index.isFileSystemEntry(node) ? node.name : node.basename;
-@@ -599,6 +600,7 @@
-         toRename.forEach((file) => {
-           const name = file instanceof File || index.isFileSystemEntry(file) ? file.name : file.basename;
-           const newName = files.getUniqueName(name, directoryContent);
-+          directoryContent.push(newName);
-           if (file instanceof File || index.isFileSystemEntry(file)) {
+     });
+   }
+@@ -832,170 +992,172 @@ class Uploader {
+    * @param {string} root the root folder to upload to
+    * @param retries number of retries
+    */
+-  upload(destination, fileHandle, root, retries = 5) {
++  upload(destination, fileHandle, root, retries = 5, onProgress, batchEntry) {
+     root = root || this.root;
+     const destinationPath = `${root.replace(/\/$/, "")}/${destination.replace(/^\//, "")}`;
+     const { origin } = new URL(destinationPath);
+     const encodedDestinationFile = origin + encodePath(destinationPath.slice(origin.length));
++    const abort = new AbortController();
++    const signal = abort.signal;
++    const headers = this.customHeaders;
+     this.eta.resume();
+-    logger.debug(`Uploading ${fileHandle.name} to ${encodedDestinationFile}`);
+-    const promise = new PCancelable(async (resolve, reject, onCancel) => {
+-      if (isFileSystemFileEntry(fileHandle)) {
+-        fileHandle = await new Promise((resolve2) => fileHandle.file(resolve2, reject));
+-      }
+-      const file = fileHandle;
+-      const supportsPublicChunking = getCapabilities().dav?.public_shares_chunking ?? false;
+-      const maxChunkSize = getMaxChunksSize("size" in file ? file.size : void 0);
+-      const disabledChunkUpload = this._isPublic && !supportsPublicChunking || maxChunkSize === 0 || "size" in file && file.size < maxChunkSize;
+-      const upload2 = new Upload(destinationPath, !disabledChunkUpload, file.size, file);
+-      this._uploadQueue.push(upload2);
+-      this.updateStats();
+-      onCancel(upload2.cancel);
+-      if (!disabledChunkUpload) {
+-        logger.debug("Initializing chunked upload", { file, upload: upload2 });
+-        const tempUrl = await initChunkWorkspace(encodedDestinationFile, retries, this._isPublic, this._customHeaders);
+-        const chunksQueue = [];
+-        for (let chunk = 0; chunk < upload2.chunks; chunk++) {
+-          const bufferStart = chunk * maxChunkSize;
+-          const bufferEnd = Math.min(bufferStart + maxChunkSize, upload2.size);
+-          const blob = () => getChunk(file, bufferStart, maxChunkSize);
+-          const request2 = () => {
+-            let chunkBytes = 0;
+-            return uploadData(
+-              `${tempUrl}/${chunk + 1}`,
+-              blob,
+-              {
+-                signal: upload2.signal,
+-                destinationFile: encodedDestinationFile,
+-                retries,
+-                onUploadProgress: ({ bytes }) => {
+-                  const progressBytes = bytes * 0.9;
+-                  chunkBytes += progressBytes;
+-                  upload2.uploaded += progressBytes;
+-                  this.updateStats();
+-                },
+-                onUploadRetry: () => {
+-                  upload2.uploaded -= chunkBytes;
+-                  chunkBytes = 0;
+-                  this.updateStats();
+-                },
+-                headers: {
+-                  ...this._customHeaders,
+-                  ...this._mtimeHeader(file),
+-                  "OC-Total-Length": file.size,
+-                  "Content-Type": "application/octet-stream"
++    return new PCancelable((resolve, reject, onCancel) => {
++      let upload;
++      let tempUrl;
++      let phase = "queued";
++      onCancel.shouldReject = false;
++      onCancel(() => {
++        if (phase !== "assembling") abort.abort(new UploadCancelledError());
++      });
++      const report = (status, error) => {
++        phase = status;
++        try {
++          onProgress?.({ status, uploaded: upload?.uploaded ?? 0, error: error === undefined ? undefined : uploadErrorMessage(error) });
++        } catch (observerError) {
++          logger.warn("Could not notify upload observer", { error: observerError });
++        }
++      };
++      const run = async () => {
++        const file = isFileSystemFileEntry(fileHandle)
++          ? await readFileEntry(fileHandle, signal)
++          : fileHandle;
++        signal.throwIfAborted();
++        const supportsPublicChunking = getCapabilities().dav?.public_shares_chunking ?? false;
++        const maxChunkSize = getMaxChunksSize(file.size);
++        const chunked = (!this._isPublic || supportsPublicChunking) && maxChunkSize > 0 && file.size >= maxChunkSize;
++        upload = Object.assign(new Upload(destinationPath, chunked, file.size, file), { batchEntry });
++        this._uploadQueue.push(upload);
++        upload.signal.addEventListener("abort", () => {
++          if (phase !== "assembling") abort.abort(new UploadCancelledError());
++        }, { once: true });
++        this.updateStats();
++        const fileHeaders = { ...headers, ...this._mtimeHeader(file) };
++        if (chunked) {
++          await enqueueUploadRequest(this._jobQueue, signal, () => {
++            signal.throwIfAborted();
++            report("uploading");
++            tempUrl = getChunkWorkspaceUrl(this._isPublic);
++            return initChunkWorkspace(tempUrl, encodedDestinationFile, retries, { ...headers }, signal);
++          });
++          const chunkAbort = new AbortController();
++          const chunkSignal = AbortSignal.any([signal, chunkAbort.signal]);
++          const retrying = new Set();
++          const chunkUploads = [];
++          let failure;
++          for (let chunk = 0; chunk < upload.chunks; chunk++) {
++            chunkUploads.push(enqueueUploadRequest(this._jobQueue, chunkSignal, async () => {
++              chunkSignal.throwIfAborted();
++              const start = chunk * maxChunkSize;
++              const length = Math.min(maxChunkSize, file.size - start);
++              let transferred = 0;
++              const uploadPhase = () => retrying.size > 0 ? "retrying" : "uploading";
++              try {
++                await uploadData(`${tempUrl}/${chunk + 1}`, () => getChunk(file, start, maxChunkSize), {
++                  signal: chunkSignal,
++                  destinationFile: encodedDestinationFile,
++                  retries,
++                  onUploadProgress: ({ bytes }) => {
++                    if (chunkSignal.aborted) return;
++                    retrying.delete(chunk);
++                    const delta = bytes * 0.9;
++                    transferred += delta;
++                    upload.uploaded += delta;
++                    this.updateStats();
++                    report(uploadPhase());
++                  },
++                  onUploadRetry: () => {
++                    if (chunkSignal.aborted) return;
++                    retrying.add(chunk);
++                    upload.uploaded -= transferred;
++                    transferred = 0;
++                    this.updateStats();
++                    report("retrying");
++                  },
++                  headers: { ...fileHeaders, "OC-Total-Length": file.size, "Content-Type": "application/octet-stream" }
++                });
++                if (chunkSignal.aborted) return;
++                retrying.delete(chunk);
++                upload.uploaded += length - transferred;
++                this.updateStats();
++                report(uploadPhase());
++              } catch (error) {
++                if (!chunkSignal.aborted) {
++                  failure = error;
++                  chunkAbort.abort(error);
+                 }
+-              }
+-            ).then(() => {
+-              upload2.uploaded += bufferEnd - bufferStart - chunkBytes;
+-              this.updateStats();
+-            }).catch((error) => {
+-              if (error?.response?.status === 507) {
+-                logger.error("Upload failed, not enough space on the server or quota exceeded. Cancelling the remaining chunks", { error, upload: upload2 });
+-                upload2.cancel();
+-                upload2.status = Status.FAILED;
+                 throw error;
+               }
+-              if (!isCancel(error)) {
+-                logger.error(`Chunk ${chunk + 1} ${bufferStart} - ${bufferEnd} uploading failed`, { error, upload: upload2 });
+-                upload2.cancel();
+-                upload2.status = Status.FAILED;
+-              }
+-              throw error;
+-            });
+-          };
+-          chunksQueue.push(this._jobQueue.add(request2));
+-        }
+-        const request = async () => {
+-          try {
+-            await Promise.all(chunksQueue);
+-            upload2.status = Status.ASSEMBLING;
++            }));
++          }
++          const results = await Promise.allSettled(chunkUploads);
++          signal.throwIfAborted();
++          const rejected = results.find((result) => result.status === "rejected");
++          if (rejected) throw failure ?? rejected.reason;
++          await enqueueUploadRequest(this._jobQueue, signal, async () => {
++            signal.throwIfAborted();
++            upload.status = Status.ASSEMBLING;
+             this.updateStats();
+-            upload2.response = await axios.request({
++            report("assembling");
++            upload.response = await axios.request({
+               method: "MOVE",
+               url: `${tempUrl}/.file`,
+-              headers: {
+-                ...this._customHeaders,
+-                ...this._mtimeHeader(file),
+-                "OC-Total-Length": file.size,
+-                Destination: encodedDestinationFile
+-              }
++              headers: { ...fileHeaders, "OC-Total-Length": file.size, Destination: encodedDestinationFile }
+             });
+-            upload2.status = Status.FINISHED;
+-            this.updateStats();
+-            logger.debug(`Successfully uploaded ${file.name}`, { file, upload: upload2 });
+-            resolve(upload2);
+-          } catch (error) {
+-            if (isCancel(error) || error instanceof UploadCancelledError) {
+-              upload2.status = Status.CANCELLED;
+-              reject(new UploadCancelledError(error));
+-            } else {
+-              if (error?.response) {
+-                upload2.response = error.response;
+-              }
+-              upload2.status = Status.FAILED;
+-              reject(t("Failed to assemble the chunks together"));
+-            }
+-            axios.request({
+-              method: "DELETE",
+-              url: `${tempUrl}`
++          });
++        } else {
++          await enqueueUploadRequest(this._jobQueue, signal, async () => {
++            signal.throwIfAborted();
++            report("uploading");
++            upload.response = await uploadData(encodedDestinationFile, () => getChunk(file, 0, file.size), {
++              signal,
++              retries,
++              onUploadProgress: ({ bytes }) => {
++                if (signal.aborted) return;
++                upload.uploaded += bytes * 0.9;
++                this.updateStats();
++                report("uploading");
++              },
++              onUploadRetry: () => {
++                if (signal.aborted) return;
++                upload.uploaded = 0;
++                this.updateStats();
++                report("retrying");
++              },
++              headers: { ...fileHeaders, "Content-Type": file.type }
+             });
+-          } finally {
+-            this._notifyAll(upload2);
++          });
++        }
++        upload.uploaded = file.size;
++        upload.status = Status.FINISHED;
++        report("finished");
++        return upload;
++      };
++      const settle = async () => {
++        try {
++          resolve(await run());
++        } catch (error) {
++          const cancelled = signal.aborted || isUploadCancellation(error);
++          if (upload) {
++            if (error?.response) upload.response = error.response;
++            upload.status = cancelled ? Status.CANCELLED : Status.FAILED;
+           }
+-        };
+-        this._jobQueue.add(request);
+-      } else {
+-        logger.debug("Initializing regular upload", { file, upload: upload2 });
+-        const blob = await getChunk(file, 0, upload2.size);
+-        const request = async () => {
+-          try {
+-            upload2.response = await uploadData(
+-              encodedDestinationFile,
+-              blob,
+-              {
+-                signal: upload2.signal,
+-                onUploadProgress: ({ bytes }) => {
+-                  upload2.uploaded += bytes * 0.9;
+-                  this.updateStats();
+-                },
+-                onUploadRetry: () => {
+-                  upload2.uploaded = 0;
+-                  this.updateStats();
+-                },
+-                headers: {
+-                  ...this._customHeaders,
+-                  ...this._mtimeHeader(file),
+-                  "Content-Type": file.type
+-                }
+-              }
+-            );
+-            upload2.uploaded = upload2.size;
+-            this.updateStats();
+-            logger.debug(`Successfully uploaded ${file.name}`, { file, upload: upload2 });
+-            resolve(upload2);
+-          } catch (error) {
+-            if (isCancel(error) || error instanceof UploadCancelledError) {
+-              upload2.status = Status.CANCELLED;
+-              reject(new UploadCancelledError(error));
+-              return;
++          if (tempUrl) {
++            try {
++              await axios.request({ method: "DELETE", url: tempUrl, headers });
++            } catch (cleanupError) {
++              logger.debug("Could not clean up temporary upload workspace", { error: cleanupError, url: tempUrl });
+             }
+-            if (error?.response) {
+-              upload2.response = error.response;
+-            }
+-            upload2.status = Status.FAILED;
+-            logger.error(`Failed uploading ${file.name}`, { error, file, upload: upload2 });
+-            reject(t("Failed to upload the file"));
+           }
+-          this._notifyAll(upload2);
+-        };
+-        this._jobQueue.add(request);
+-        this.updateStats();
+-      }
+-      this._jobQueue.onIdle().then(() => this.reset());
+-      return upload2;
++          report(cancelled ? "cancelled" : "failed", error);
++          reject(cancelled ? new UploadCancelledError(error) : error);
++        } finally {
++          if (upload) this._notifyAll(upload);
++          this.updateStats();
++          this.resetWhenIdle();
++        }
++      };
++      void settle();
+     });
+-    return promise;
+   }
+   /**
+    * Create modification time headers if valid value is available.
+@@ -1052,6 +1214,7 @@ async function openConflictPicker(dirname, conflicts, content, options) {
+           dirname,
+           conflicts,
+           content,
++          reservedNames: options?.reservedNames ?? [],
+           recursiveUpload: options?.recursive === true
+         },
+         on: {
+@@ -1104,7 +1267,7 @@ function uploadConflictHandler(contentsCallback) {
+       const content = await contentsCallback(path).catch(() => []);
+       const conflicts = getConflicts(nodes, content);
+       if (conflicts.length > 0) {
+-        const { selected, renamed } = await openConflictPicker(path, conflicts, content, { recursive: true });
++        const { selected, renamed } = await openConflictPicker(path, conflicts, content, { recursive: true, reservedNames: nodes.map((node) => node.name) });
+         nodes = [
+           ...nodes.filter((node) => !conflicts.includes(node)),
+           ...selected,
+@@ -1123,7 +1286,7 @@ function uploadConflictHandler(contentsCallback) {
+           }
+           let newName = await showInvalidFilenameDialog(error);
+           if (newName !== false) {
+-            newName = getUniqueName(newName, nodes.map((node) => node.name));
++            newName = getUniqueName(newName, [...content.map((node) => node.basename), ...nodes.filter((node) => node !== file).map((node) => node.name)]);
              Object.defineProperty(file, "name", { value: newName });
-             renamed.push(file);
+             filesToUpload.push(file);
+           }
+@@ -1409,10 +1572,7 @@ const _sfc_main = defineComponent({
+       return this.queue.some((upload2) => upload2.status !== Status.CANCELLED);
+     },
+     isOnlyAssembling() {
+-      return this.isAssembling && this.queue.every((upload2) => (
+-        // ignore empty uploads or meta uploads
+-        upload2.size === 0 || upload2.status === Status.ASSEMBLING || upload2.status === Status.FINISHED
+-      ));
++      return this.isAssembling && !this.queue.some(({ status }) => status === Status.INITIALIZED || status === Status.UPLOADING);
+     },
+     isPaused() {
+       return this.uploadManager.info?.status === UploaderStatus.PAUSED;
+@@ -1502,8 +1662,10 @@ const _sfc_main = defineComponent({
+     async onPick() {
+       const input = this.$refs.input;
+       const files = input.files ? Array.from(input.files) : [];
++      const content = this.content;
++      const getContent = async (path) => Array.isArray(content) ? content : await content(path);
+       try {
+-        await this.uploadManager.batchUpload("", files, uploadConflictHandler(this.getContent));
++        await this.uploadManager.batchUpload("", files, uploadConflictHandler(getContent));
+       } catch (error) {
+         logger.debug("Error while uploading", { error });
+       } finally {
 diff --git a/node_modules/@nextcloud/upload/dist/index.d.ts b/node_modules/@nextcloud/upload/dist/index.d.ts
+index 46f95bb..3ec4c8e 100644
 --- a/node_modules/@nextcloud/upload/dist/index.d.ts
 +++ b/node_modules/@nextcloud/upload/dist/index.d.ts
-@@ -131,7 +131,22 @@
+@@ -131,7 +131,22 @@ export declare class Eta extends TypedEventTarget<EtaEventsMap> {
      get speedReadable(): string;
  }
 
@@ -1889,7 +1912,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/index.d.ts b/node_modules/@next
      pause: CustomEvent;
      reset: CustomEvent;
      resume: CustomEvent;
-@@ -327,6 +342,7 @@
+@@ -327,6 +342,7 @@ export declare class Uploader {
          status: UploaderStatus;
      };
      private updateStats;
@@ -1897,7 +1920,7 @@ diff --git a/node_modules/@nextcloud/upload/dist/index.d.ts b/node_modules/@next
      addNotifier(notifier: (upload: Upload) => void): void;
      /**
       * Notify listeners of the upload completion
-@@ -380,7 +396,7 @@
+@@ -380,7 +396,7 @@ export declare class Uploader {
       * @param {string} root the root folder to upload to
       * @param retries number of retries
       */
