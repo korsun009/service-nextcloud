@@ -34,6 +34,79 @@ class FtpStorageTest extends TestCase {
 		return $storage;
 	}
 
+	private function secureStorage(FtpConnection ...$connections): FTP {
+		$storage = $this->getMockBuilder(FTP::class)
+			->setConstructorArgs([['host' => 'example.test', 'user' => 'test', 'password' => '', 'root' => 'fixture', 'secure' => true]])
+			->onlyMethods(['getConnection'])
+			->getMock();
+		$storage->expects($this->exactly(count($connections)))->method('getConnection')
+			->willReturnOnConsecutiveCalls(...$connections);
+		return $storage;
+	}
+
+	public function testSecureEmptyDirectoryUsesMetadataWithoutOpeningAnotherDataChannel(): void {
+		$connection = $this->connection();
+		$connection->expects($this->once())->method('mlsd')->with('/fixture/empty')->willReturn([]);
+		$connection->expects($this->never())->method('nlist');
+		$handle = $this->secureStorage($connection)->opendir('empty');
+		$this->assertFalse(readdir($handle));
+		closedir($handle);
+	}
+
+	public function testSecureListingRecoversOnAFreshConnectionAndPreservesNames(): void {
+		$broken = $this->connection();
+		$broken->expects($this->once())->method('mlsd')->willReturn(false);
+		$broken->expects($this->never())->method('nlist');
+		$fresh = $this->connection();
+		$fresh->expects($this->once())->method('mlsd')->willReturn([
+			['type' => 'cdir', 'name' => '.'],
+			['type' => 'file', 'name' => '.скрытый #%.txt'],
+			['type' => 'dir', 'name' => 'some folder'],
+			['type' => 'pdir', 'name' => '..'],
+		]);
+		$handle = $this->secureStorage($broken, $fresh)->opendir('folder');
+		$this->assertSame('.скрытый #%.txt', readdir($handle));
+		$this->assertSame('some folder', readdir($handle));
+		$this->assertFalse(readdir($handle));
+		closedir($handle);
+	}
+
+	public function testSecureNamesOnlyServerStillListsFiles(): void {
+		$first = $this->connection();
+		$first->expects($this->once())->method('mlsd')->willReturn(false);
+		$second = $this->connection();
+		$second->expects($this->once())->method('mlsd')->willReturn(false);
+		$second->expects($this->never())->method('nlist');
+		$namesOnly = $this->connection();
+		$namesOnly->expects($this->once())->method('nlist')->willReturn(['kept.txt']);
+		$handle = $this->secureStorage($first, $second, $namesOnly)->opendir('folder');
+		$this->assertSame('kept.txt', readdir($handle));
+		$this->assertFalse(readdir($handle));
+		closedir($handle);
+	}
+
+	public function testSecureMetadataExhaustsOneReconnectAndReportsFailure(): void {
+		$broken = $this->connection();
+		$broken->expects($this->once())->method('mlsd')->willReturn(false);
+		$fresh = $this->connection();
+		$fresh->expects($this->once())->method('mlsd')->willReturn(false);
+		$fresh->expects($this->never())->method('nlist');
+		$this->expectException(StorageNotAvailableException::class);
+		iterator_to_array($this->secureStorage($broken, $fresh)->getDirectoryContent('missing'));
+	}
+
+	public function testSecureNameListingExhaustsFallbackAndReportsFailure(): void {
+		$first = $this->connection();
+		$first->expects($this->once())->method('mlsd')->willReturn(false);
+		$second = $this->connection();
+		$second->expects($this->once())->method('mlsd')->willReturn(false);
+		$second->expects($this->never())->method('nlist');
+		$namesOnly = $this->connection();
+		$namesOnly->expects($this->once())->method('nlist')->willReturn(false);
+		$this->expectException(StorageNotAvailableException::class);
+		$this->secureStorage($first, $second, $namesOnly)->opendir('missing');
+	}
+
 	public function testSuccessfulEmptyListingDoesNotRetry(): void {
 		$connection = $this->connection();
 		$connection->expects($this->once())->method('nlist')->willReturn([]);
