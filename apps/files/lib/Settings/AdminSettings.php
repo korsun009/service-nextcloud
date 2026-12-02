@@ -56,6 +56,7 @@ class AdminSettings implements ISettings {
 		$this->initialState->provideInitialState('defaultOperationsBeta', $this->operationDisplaySettings->getDefault());
 		$this->initialState->provideInitialState('operationExecutionMode', $this->fileOperationExecutionSettings->getMode());
 
+		Util::addStyle(Application::APP_ID, 'settings-admin');
 		Util::addScript(Application::APP_ID, 'settings-admin');
 		return new TemplateResponse(Application::APP_ID, 'settings-admin', renderAs: TemplateResponse::RENDER_AS_BLANK);
 	}
