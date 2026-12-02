@@ -10,7 +10,6 @@ namespace OCA\Files_External\Lib\Storage;
 
 use Icewind\SMB\ACL;
 use Icewind\SMB\BasicAuth;
-use Icewind\SMB\Exception\AlreadyExistsException;
 use Icewind\SMB\Exception\ConnectException;
 use Icewind\SMB\Exception\Exception;
 use Icewind\SMB\Exception\FileInUseException;
@@ -296,13 +295,14 @@ class SMB extends Common implements INotifyStorage {
 	 *
 	 * @param string $source the old name of the path
 	 * @param string $target the new name of the path
+	 * @param bool $retry retained for existing callers
 	 */
 	#[\Override]
 	public function rename(string $source, string $target, bool $retry = true): bool {
 		if ($this->isRootDir($source) || $this->isRootDir($target)) {
 			return false;
 		}
-		$sameFoldedPath = mb_strtolower($source) === mb_strtolower($target);
+		$sameFoldedPath = mb_convert_case($source, MB_CASE_FOLD) === mb_convert_case($target, MB_CASE_FOLD);
 		$absoluteSource = $this->buildPath($source);
 		$absoluteTarget = $this->buildPath($target);
 		try {
@@ -322,16 +322,9 @@ class SMB extends Common implements INotifyStorage {
 			$result = $this->share->rename($absoluteSource, $absoluteTarget);
 		} catch (FileInUseException $e) {
 			throw new LockedException($source, $e);
-		} catch (AlreadyExistsException|InvalidArgumentException $e) {
-			// Removing a differently cased alias here could unlink the source.
-			if ($retry && !$sameFoldedPath) {
-				$this->remove($target);
-				$result = $this->share->rename($absoluteSource, $absoluteTarget);
-			} else {
-				$this->logger->warning($e->getMessage(), ['exception' => $e]);
-				return false;
-			}
 		} catch (\Exception $e) {
+			// An SMB error cannot establish that the target is distinct from the
+			// source, or that a rename did not already take effect on the server.
 			$this->logger->warning($e->getMessage(), ['exception' => $e]);
 			return false;
 		}
