@@ -12,6 +12,7 @@ namespace OCA\Files\Controller;
 use DomainException;
 use InvalidArgumentException;
 use OCA\Files\BackgroundJob\FileOperationWakeJob;
+use OCA\Files\Service\FileOperationClientProtocol;
 use OCA\Files\Service\FileOperationExecutionSettings;
 use OCA\Files\Service\FileOperationExecutor;
 use OCA\Files\Service\FileOperationIdentity;
@@ -107,7 +108,7 @@ class FileOperationBatchController extends OCSController {
 		}
 
 		try {
-			$id = $this->queue->enqueue($owner, $requestId, $operation, $hash, $validated);
+			$id = $this->queue->enqueue($owner, $requestId, $operation, $hash, $validated, compactReceipt: FileOperationClientProtocol::requestsCompactReceipt($this->request));
 		} catch (DomainException $error) {
 			return new DataResponse(['code' => 'request_id_conflict'], Http::STATUS_CONFLICT);
 		}
@@ -194,7 +195,12 @@ class FileOperationBatchController extends OCSController {
 	#[OpenAPI(scope: OpenAPI::SCOPE_IGNORE)]
 	#[Route(type: Route::TYPE_API, verb: 'GET', url: '/api/v1/operation-batches/client-request/{requestId}')]
 	public function showClientRequest(string $requestId): DataResponse {
-		return $this->lookupRequest($requestId, '');
+		$response = $this->lookupRequest($requestId, '');
+		if ($response->getStatus() !== Http::STATUS_FORBIDDEN && FileOperationClientProtocol::requestsCompactReceipt($this->request)) {
+			$response->addHeader(FileOperationClientProtocol::RECEIPT_HEADER, FileOperationClientProtocol::COMPACT_RECEIPT);
+			$response->addHeader('Cache-Control', 'private, no-store');
+		}
+		return $response;
 	}
 
 	private function lookupRequest(string $requestId, string $namespace): DataResponse {

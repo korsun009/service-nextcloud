@@ -32,6 +32,7 @@ class FileOperationBatchControllerTest extends TestCase {
 		IJobList $jobs,
 		bool $enabled,
 		bool $filesystemAllowed = true,
+		?IRequest $request = null,
 	): FileOperationBatchController {
 		$user = $this->createStub(IUser::class);
 		$user->method('getUID')->willReturn('owner');
@@ -41,7 +42,43 @@ class FileOperationBatchControllerTest extends TestCase {
 		$settings->method('isServerMode')->willReturn($enabled);
 		$lockdown = $this->createStub(ILockdownManager::class);
 		$lockdown->method('canAccessFilesystem')->willReturn($filesystemAllowed);
-		return new FileOperationBatchController('files', $this->createStub(IRequest::class), $session, $settings, $queue, $jobs, $executor, $lockdown, new NullLogger());
+		return new FileOperationBatchController('files', $request ?? $this->createStub(IRequest::class), $session, $settings, $queue, $jobs, $executor, $lockdown, new NullLogger());
+	}
+
+	public function testCompactClientCanRecoverAnExistingReceiptAndDiscoverSupportBeforeSending(): void {
+		$uuid = '12345678-1234-1234-1234-123456789abc';
+		$id = str_repeat('b', 32);
+		$queue = $this->createMock(FileOperationQueue::class);
+		$queue->expects(self::exactly(2))->method('findRequest')->with('owner', $uuid)->willReturn(null, ['id' => $id]);
+		$queue->method('get')->willReturn(['id' => $id]);
+		$request = $this->createStub(IRequest::class);
+		$request->method('getHeader')->willReturnMap([['X-NC-Operation-Queue', '1'], ['X-NC-Operation-Client', 'android']]);
+		$controller = $this->controller($queue, $this->createStub(FileOperationExecutor::class), $this->createStub(IJobList::class), false, request: $request);
+		foreach ([404, 200] as $status) {
+			$response = $controller->showClientRequest($uuid);
+			self::assertSame($status, $response->getStatus());
+			self::assertSame('compact-v1', $response->getHeaders()['X-NC-Operation-Receipt']);
+		}
+		$restricted = $this->controller($queue, $this->createStub(FileOperationExecutor::class), $this->createStub(IJobList::class), true, false, $request);
+		self::assertArrayNotHasKey('X-NC-Operation-Receipt', $restricted->showClientRequest($uuid)->getHeaders());
+	}
+
+	#[\PHPUnit\Framework\Attributes\DataProvider('receiptHeaders')]
+	public function testOnlyAnOptedInClientSubmitsACompactReceipt(string $version, string $client, bool $compact): void {
+		$uuid = '12345678-1234-1234-1234-123456789abc';
+		$entries = [['source' => 'trashbin/owner/trash/file.d1']];
+		$queue = $this->createMock(FileOperationQueue::class);
+		$queue->expects(self::once())->method('enqueue')->with('owner', $uuid, 'delete', self::isString(), $entries, null, $compact)->willReturn(str_repeat('b', 32));
+		$queue->method('get')->willReturn(['status' => 'completed']);
+		$executor = $this->createStub(FileOperationExecutor::class);
+		$executor->method('validate')->willReturnArgument(2);
+		$request = $this->createStub(IRequest::class);
+		$request->method('getHeader')->willReturnMap([['X-NC-Operation-Queue', $version], ['X-NC-Operation-Client', $client]]);
+		self::assertSame(202, $this->controller($queue, $executor, $this->createStub(IJobList::class), true, request: $request)->submit($uuid, 'delete', $entries)->getStatus());
+	}
+
+	public static function receiptHeaders(): array {
+		return [['1', 'android', true], ['', 'android', false], ['1', '', false], ['2', 'android', false]];
 	}
 
 	public function testClientReceiptUsesPrivateOwnerAndUuid(): void {

@@ -104,6 +104,33 @@ class FileOperationQueueTest extends TestCase {
 		self::assertNull($this->queue->get($this->owner, $dav));
 	}
 
+	public function testNativeOcsReceiptKeepsPartialOutcomesAndOriginalUuidWithoutListingCompletedPaths(): void {
+		$request = 'a0f12345-1234-1234-1234-123456789abc';
+		$hash = hash('sha256', 'empty-trash');
+		$entries = [['source' => 'trashbin/owner/trash/a.d1'], ['source' => 'trashbin/owner/trash/b.d2', 'admissionError' => 'file_busy']];
+		$this->batchIds[] = $id = $this->queue->enqueue($this->owner, $request, 'delete', $hash, $entries, compactReceipt: true);
+		self::assertSame($id, $this->queue->listRecent($this->owner)[0]['id']);
+		self::assertSame($entries[0]['source'], $this->queue->get($this->owner, $id)['entries'][0]['source']);
+		$claim = $this->queue->claim($id);
+		self::assertSame(0, $this->queue->claimEntry($id, $claim['claim_token'])['ordinal']);
+		self::assertTrue($this->queue->finishEntry($id, $claim['claim_token'], 0, 'succeeded', null));
+		self::assertFalse($this->queue->release($id, $claim['claim_token']));
+		// A repeated submission made by an older client has the same identity and cannot resnapshot trash.
+		self::assertSame($id, $this->queue->enqueue($this->owner, $request, 'delete', $hash, []));
+		self::assertSame($id, $this->queue->findRequest($this->owner, $request)['id']);
+		self::assertNull($this->queue->findRequest('another-owner', $request));
+		self::assertSame([], $this->queue->listRecent($this->owner));
+		$receipt = $this->queue->get($this->owner, $id);
+		self::assertTrue($receipt['emptyTrash']);
+		self::assertSame(2, $receipt['total']);
+		self::assertSame(['', ''], array_column($receipt['entries'], 'source'));
+		self::assertSame(['succeeded', 'skipped'], array_column($receipt['entries'], 'status'));
+		self::assertSame([null, 'file_busy'], array_column($receipt['entries'], 'error'));
+		$this->now += 86400;
+		$this->queue->recoverAndPrune();
+		self::assertNull($this->queue->get($this->owner, $id));
+	}
+
 	public function testTrashReservationMatchesDescendantsOnlyInOwnersTrash(): void {
 		$source = 'trashbin/' . $this->owner . '/trash/archive%20folder.d1000';
 		$this->batchIds[] = $parent = $this->queue->enqueue($this->owner, 'trash-folder', 'delete', hash('sha256', $source), [[

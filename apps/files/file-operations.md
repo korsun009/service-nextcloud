@@ -27,6 +27,8 @@ Ordinary DAV callers keep synchronous MOVE, COPY and DELETE. A participating cli
 
 Uploads and trash use their respective DAV or application routes. Generic WebDAV mounts in Windows Explorer and the Nextcloud Desktop synchronization application are distinct clients. Each requires its own compatibility checks.
 
+An Android client can request compact receipts for OCS trash operations by sending both `X-NC-Operation-Queue: 1` and `X-NC-Operation-Client: android` on its receipt lookup and submission. An authenticated GET to `operation-batches/client-request/{uuid}` advertises `X-NC-Operation-Receipt: compact-v1` even when that UUID has no recorded operation yet. The receipt stays keyed by the original owner and UUID across upgrades. The server keeps entry ordinals, outcomes and errors for recovery. Once the batch completes, the worker removes the entry paths and reservations and the batch leaves the web activity feed. Clients can retain their own display labels. Unmarked OCS submissions keep the existing web history behavior.
+
 ## External storage
 
 File operations use the existing storage adapters. Read-only mounts, renamed source paths and conflicting destinations can produce individual failures. On SFTP, a replacement is prepared before publication. On Swift, a populated destination directory is rejected before overwriting children. A manifest copy references the source manifest's segment objects. Nextcloud coordinates its own reservations. Applications writing directly to an unversioned object store can change a key between a metadata check and deletion.

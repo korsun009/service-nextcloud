@@ -12,6 +12,7 @@ namespace OCA\Files\Controller;
 use DomainException;
 use InvalidArgumentException;
 use OCA\Files\BackgroundJob\FileOperationWakeJob;
+use OCA\Files\Service\FileOperationClientProtocol;
 use OCA\Files\Service\FileOperationExecutionSettings;
 use OCA\Files\Service\FileOperationExecutor;
 use OCA\Files\Service\FileOperationQueue;
@@ -116,7 +117,7 @@ class FileOperationTrashController extends OCSController {
 		}
 
 		try {
-			$id = $this->queue->enqueue($owner, $requestId, 'delete', $hash, $entries);
+			$id = $this->queue->enqueue($owner, $requestId, 'delete', $hash, $entries, compactReceipt: FileOperationClientProtocol::requestsCompactReceipt($this->request));
 		} catch (DomainException) {
 			return new DataResponse(['code' => 'request_id_conflict'], Http::STATUS_CONFLICT);
 		}
