@@ -15,6 +15,7 @@ use Icewind\Streams\CallbackWrapper;
 use Icewind\Streams\IteratorDirectory;
 use OC\Files\Filesystem;
 use OC\Files\ObjectStore\SwiftFactory;
+use OC\Files\ObjectStore\SwiftPathObject;
 use OC\Files\Storage\Common;
 use OCP\Cache\CappedMemoryCache;
 use OCP\Files\IMimeTypeDetector;
@@ -69,11 +70,9 @@ class Swift extends Common {
 	private function normalizePath(string $path): string {
 		$path = trim($path, '/');
 
-		if (!$path) {
+		if ($path === '') {
 			$path = '.';
 		}
-
-		$path = str_replace('#', '%23', $path);
 
 		return $path;
 	}
@@ -103,12 +102,8 @@ class Swift extends Common {
 			$this->objectCache->set($path, $object);
 			return $object;
 		} catch (BadResponseError $e) {
-			// Expected response is "404 Not Found", so only log if it isn't
 			if ($e->getResponse()->getStatusCode() !== 404) {
-				Server::get(LoggerInterface::class)->error($e->getMessage(), [
-					'exception' => $e,
-					'app' => 'files_external',
-				]);
+				throw new StorageNotAvailableException('Could not read Swift object metadata', StorageNotAvailableException::STATUS_ERROR, $e);
 			}
 			$this->objectCache->set($path, false);
 			return false;
@@ -169,7 +164,8 @@ class Swift extends Common {
 		$this->connectionFactory = new SwiftFactory(
 			Server::get(ICacheFactory::class)->createDistributed('swift/'),
 			$this->params,
-			Server::get(LoggerInterface::class)
+			Server::get(LoggerInterface::class),
+			useFilePaths: true,
 		);
 		$this->objectStore = new \OC\Files\ObjectStore\Swift($this->params, $this->connectionFactory);
 		$this->bucket = $parameters['bucket'];
@@ -228,17 +224,20 @@ class Swift extends Common {
 		}
 
 		$dh = $this->opendir($path);
+		if ($dh === false) {
+			return false;
+		}
 		while (($file = readdir($dh)) !== false) {
 			if (Filesystem::isIgnoredDir($file)) {
 				continue;
 			}
 
-			if ($this->is_dir($path . '/' . $file)) {
-				$this->rmdir($path . '/' . $file);
-			} else {
-				$this->unlink($path . '/' . $file);
+			if (!$this->unlink($path . '/' . $file)) {
+				closedir($dh);
+				return false;
 			}
 		}
+		closedir($dh);
 
 		try {
 			$this->objectStore->deleteObject($path . '/');
@@ -264,8 +263,6 @@ class Swift extends Common {
 			$path .= '/';
 		}
 
-		//		$path = str_replace('%23', '#', $path); // the prefix is sent as a query param, so revert the encoding of #
-
 		try {
 			$files = [];
 			$objects = $this->getContainer()->listObjects([
@@ -276,7 +273,7 @@ class Swift extends Common {
 			/** @var StorageObject $object */
 			foreach ($objects as $object) {
 				$file = basename($object->name);
-				if ($file !== basename($path) && $file !== '.') {
+				if ($object->name !== $path && $file !== '.') {
 					$files[] = $file;
 				}
 			}
@@ -458,90 +455,108 @@ class Swift extends Common {
 
 	#[\Override]
 	public function copy(string $source, string $target): bool {
-		$source = $this->normalizePath($source);
-		$target = $this->normalizePath($target);
-
-		$fileType = $this->filetype($source);
-		if ($fileType) {
-			// make way
-			$this->unlink($target);
-		}
-
-		if ($fileType === 'file') {
-			try {
-				$sourceObject = $this->fetchObject($source);
-				$sourceObject->copy([
-					'destination' => $this->bucket . '/' . $target
-				]);
-				// invalidate target object to force repopulation on fetch
-				$this->objectCache->remove($target);
-				$this->objectCache->remove($target . '/');
-			} catch (BadResponseError $e) {
-				Server::get(LoggerInterface::class)->error($e->getMessage(), [
-					'exception' => $e,
-					'app' => 'files_external',
-				]);
-				return false;
-			}
-		} elseif ($fileType === 'dir') {
-			try {
-				$sourceObject = $this->fetchObject($source . '/');
-				$sourceObject->copy([
-					'destination' => $this->bucket . '/' . $target . '/'
-				]);
-				// invalidate target object to force repopulation on fetch
-				$this->objectCache->remove($target);
-				$this->objectCache->remove($target . '/');
-			} catch (BadResponseError $e) {
-				Server::get(LoggerInterface::class)->error($e->getMessage(), [
-					'exception' => $e,
-					'app' => 'files_external',
-				]);
-				return false;
-			}
-
-			$dh = $this->opendir($source);
-			while (($file = readdir($dh)) !== false) {
-				if (Filesystem::isIgnoredDir($file)) {
-					continue;
-				}
-
-				$source = $source . '/' . $file;
-				$target = $target . '/' . $file;
-				$this->copy($source, $target);
-			}
-		} else {
-			//file does not exist
-			return false;
-		}
-
-		return true;
+		return $this->transfer($source, $target, false);
 	}
 
 	#[\Override]
 	public function rename(string $source, string $target): bool {
+		return $this->transfer($source, $target, true);
+	}
+
+	/** @return array<string, string> Object names and their content ETags, including directory markers. */
+	private function snapshot(string $path, string $type): array {
+		if ($type === 'file') {
+			$object = $this->getContainer()->getObject($path);
+			$object->retrieve();
+			return [$path => trim($object->hash, '"')];
+		}
+		$prefix = $path . '/';
+		$objects = [];
+		foreach ($this->getContainer()->listObjects(['prefix' => $prefix]) as $object) {
+			if (!str_starts_with($object->name, $prefix) || empty($object->hash)) {
+				throw new StorageNotAvailableException('Incomplete Swift directory listing');
+			}
+			// A dynamic manifest is listed with the hash of its empty body.
+			if ($object->hash === md5('') && !str_ends_with($object->name, '/')) {
+				$object->retrieve();
+			}
+			$objects[$object->name] = trim($object->hash, '"');
+		}
+		if (!isset($objects[$prefix])) {
+			throw new StorageNotAvailableException('Missing Swift directory marker');
+		}
+		return $objects;
+	}
+
+	private function forgetObject(string $path): void {
+		$this->objectCache->remove(rtrim($path, '/'));
+		$this->objectCache->remove(rtrim($path, '/') . '/');
+	}
+
+	private function transfer(string $source, string $target, bool $move): bool {
 		$source = $this->normalizePath($source);
 		$target = $this->normalizePath($target);
-
-		$fileType = $this->filetype($source);
-
-		if ($fileType === 'dir' || $fileType === 'file') {
-			// copy
-			if ($this->copy($source, $target) === false) {
-				return false;
-			}
-
-			// cleanup
-			if ($this->unlink($source) === false) {
-				throw new \Exception('failed to remove original');
-				$this->unlink($target);
-				return false;
-			}
-
-			return true;
+		$type = $this->filetype($source);
+		if ($source === $target) {
+			return (bool)$type;
 		}
-
-		return false;
+		if (!$type || $source === '.' || $target === '.' || str_starts_with($target . '/', $source . '/') || str_starts_with($source . '/', $target . '/')) {
+			return false;
+		}
+		try {
+			$sources = $this->snapshot($source, $type);
+			$targetType = $this->filetype($target);
+			$obsolete = $targetType ? $this->snapshot($target, $targetType) : [];
+			foreach ($sources as $name => $hash) {
+				$name = (string)$name;
+				$destination = $target . substr($name, strlen($source));
+				$object = $this->getContainer()->getObject($name);
+				$manifestHash = $object->getManifestCopyETag();
+				if ($manifestHash !== $hash) {
+					$object->retrieve();
+					if (trim($object->hash, '"') !== $hash) {
+						return false;
+					}
+				}
+				$object->copy([
+					'destination' => rawurlencode($this->bucket) . '/' . SwiftPathObject::encodePath($destination),
+					'requestOptions' => [
+						'headers' => ['If-Match' => '"' . $manifestHash . '"'],
+						'query' => ['multipart-manifest' => 'get'],
+					],
+				]);
+				$this->forgetObject($destination);
+				$copy = $this->getContainer()->getObject($destination);
+				$copy->retrieve();
+				if (trim($copy->hash, '"') !== $hash) {
+					return false;
+				}
+				unset($obsolete[$destination]);
+			}
+			if ($move && $sources !== $this->snapshot($source, $type)) {
+				return false;
+			}
+			// A second recursive delete would also remove new objects written directly to Swift.
+			$remove = $move ? $obsolete + $sources : $obsolete;
+			krsort($remove, SORT_STRING);
+			foreach ($remove as $name => $hash) {
+				$name = (string)$name;
+				$object = $this->getContainer()->getObject($name);
+				$object->retrieve();
+				if (trim($object->hash, '"') !== $hash) {
+					return false;
+				}
+				$object->delete();
+				$this->forgetObject($name);
+			}
+			return true;
+		} catch (BadResponseError $e) {
+			Server::get(LoggerInterface::class)->error($e->getMessage(), [
+				'exception' => $e,
+				'app' => 'files_external',
+			]);
+			return false;
+		}
 	}
 
 	#[\Override]
