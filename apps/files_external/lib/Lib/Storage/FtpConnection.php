@@ -84,6 +84,36 @@ class FtpConnection {
 		return $result;
 	}
 
+	/**
+	 * Some FTP servers return modification times for directories only through MLST.
+	 * RFC 3659 places the facts before the first space in the indented entry.
+	 */
+	public function mlstModificationTime(string $path): ?int {
+		if (strpbrk($path, "\r\n\0") !== false) {
+			return null;
+		}
+		$lines = @ftp_raw($this->connection, 'MLST ' . ($path === '' ? '/' : $path));
+		return $this->parseMlstModificationTime($lines ?: []);
+	}
+
+	private function parseMlstModificationTime(array $lines): ?int {
+		if (!$lines || !str_starts_with($lines[0], '250-') || preg_match('/^250(?: |$)/', end($lines)) !== 1) {
+			return null;
+		}
+		foreach ($lines as $line) {
+			if (str_starts_with($line, ' ')) {
+				[$facts] = explode(' ', substr($line, 1), 2);
+				if (preg_match('/(?:^|;)modify=([0-9]{14})(?:\.[0-9]+)?;/i', $facts, $match)) {
+					$time = \DateTimeImmutable::createFromFormat('!YmdHis', $match[1], new \DateTimeZone('UTC'));
+					if ($time !== false && $time->format('YmdHis') === $match[1]) {
+						return $time->getTimestamp();
+					}
+				}
+			}
+		}
+		return null;
+	}
+
 	public function size(string $path) {
 		return @ftp_size($this->connection, $path);
 	}

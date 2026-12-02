@@ -24,7 +24,7 @@ class FtpStorageTest extends TestCase {
 	private function connection(): FtpConnection&MockObject {
 		return $this->getMockBuilder(DisconnectedFtpConnection::class)
 			->disableOriginalConstructor()
-			->onlyMethods(['nlist', 'mlsd', 'mdtm', 'chdir', 'rename', 'delete', 'fput'])
+			->onlyMethods(['nlist', 'mlsd', 'mlstModificationTime', 'mdtm', 'chdir', 'rename', 'delete', 'fput'])
 			->getMock();
 	}
 
@@ -88,11 +88,22 @@ class FtpStorageTest extends TestCase {
 		$connection = $this->connection();
 		$connection->expects($this->once())->method('mdtm')->willReturn(-1);
 		$connection->method('chdir')->willReturn(true);
+		$connection->expects($this->once())->method('mlstModificationTime')->willReturn(null);
 		$connection->expects($this->once())->method('mlsd')->willReturn([['type' => 'cdir', 'name' => '.']]);
 		$before = time();
 		$mtime = $this->storage($connection)->filemtime('parent');
 		$this->assertGreaterThanOrEqual($before, $mtime);
 		$this->assertLessThanOrEqual(time(), $mtime);
+	}
+
+	public function testMlstTimestampAvoidsRescanningTheDirectory(): void {
+		$connection = $this->connection();
+		$connection->expects($this->once())->method('mdtm')->willReturn(-1);
+		$connection->method('chdir')->willReturn(true);
+		$connection->expects($this->once())->method('mlstModificationTime')->with('/fixture/parent')
+			->willReturn(1774874096);
+		$connection->expects($this->never())->method('mlsd');
+		$this->assertSame(1774874096, $this->storage($connection)->filemtime('parent'));
 	}
 
 	public function testFailedRenamePreservesBothNames(): void {

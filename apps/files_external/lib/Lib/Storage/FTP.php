@@ -104,11 +104,16 @@ class FTP extends Common {
 
 	#[\Override]
 	public function filemtime(string $path): int|false {
-		$result = $this->getConnection()->mdtm($this->buildPath($path));
+		$remotePath = $this->buildPath($path);
+		$result = $this->getConnection()->mdtm($remotePath);
 
 		if ($result === -1) {
 			if ($this->is_dir($path)) {
-				$list = $this->getConnection()->mlsd($this->buildPath($path));
+				$time = $this->getConnection()->mlstModificationTime($remotePath);
+				if ($time !== null) {
+					return $time;
+				}
+				$list = $this->getConnection()->mlsd($remotePath);
 				if (!$list) {
 					Server::get(LoggerInterface::class)->warning("Unable to get last modified date for ftp folder ($path), failed to list folder contents");
 					return time();

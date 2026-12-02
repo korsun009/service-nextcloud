@@ -13,7 +13,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 class FtpDirectoryParserTest extends TestCase {
-	private function parse(string $method, array $rows): array|false {
+	private function parse(string $method, array $rows): array|int|false|null {
 		$connection = new class extends FtpConnection {
 			public function __construct() {
 			}
@@ -21,6 +21,16 @@ class FtpDirectoryParserTest extends TestCase {
 			}
 		};
 		return (new \ReflectionMethod(FtpConnection::class, $method))->invoke($connection, $rows);
+	}
+
+	public function testMlstUsesOnlyValidUtcFactsFromACompleteResponse(): void {
+		$epoch = (new \DateTimeImmutable('2026-03-30T12:34:56Z'))->getTimestamp();
+		$entry = ' type=dir;Modify=20260330123456.123;unique=a; /name with space';
+		$this->assertSame($epoch, $this->parse('parseMlstModificationTime', ['250-Listing', $entry, '250 End']));
+		$this->assertNull($this->parse('parseMlstModificationTime', ['250-Listing', $entry, '450 Unknown']));
+		foreach ([' type=dir; /;Modify=20260330123456;', ' modify=20260231123456; /dir'] as $invalid) {
+			$this->assertNull($this->parse('parseMlstModificationTime', ['250-Listing', $invalid, '250 End']));
+		}
 	}
 
 	public function testMlsdNormalizesTypesAndPreservesNamesAndOpaqueFacts(): void {
