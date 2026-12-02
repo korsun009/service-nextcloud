@@ -47,7 +47,7 @@ async function saveMode(selected: ExecutionMode) {
 <template>
 	<NcSettingsSection
 		:name="t('files', 'File operation execution')"
-		:description="t('files', 'Applies to move, copy and delete in the web Files app. Operations already accepted by the server continue when the mode changes.')">
+		:description="t('files', 'Controls renaming, moving, copying and deletion, including trash cleanup, in compatible clients. The server finishes operations it has already accepted.')">
 		<NcRadioGroup
 			:model-value="mode"
 			:label="t('files', 'File operation execution')"
