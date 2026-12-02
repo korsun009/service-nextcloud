@@ -11,6 +11,8 @@ The Files administration settings control whether supported actions execute thro
 | Empty trash | Submission records the entries present at confirmation. Later arrivals stay in trash. | Files uses the existing empty-trash action. |
 | Upload files, archives and directory trees | The uploading device provides the bytes. The browser records discovered children and upload progress. | The same upload path applies. |
 
+During a chunked upload, Files tracks each file separately. If a chunk still fails after retries, the browser stops sending that file's remaining chunks and waits for its in-flight requests to finish. Other files in the batch can continue. If the browser loses the response while creating the temporary directory or during final assembly, temporary chunks can remain on the server. The DAV background job `UploadCleanup` removes abandoned upload directories once the directory and its chunks are older than `cache_chunk_gc_ttl` (24 hours by default).
+
 Use F2 to rename a selected entry. In the authenticated file list, Ctrl+C or Ctrl+X captures selected entries and Ctrl+V submits the operation in the current destination. Cut and paste rechecks the source identity. Text fields keep native clipboard handling. The activity button in the Files toolbar opens the beta display. Its filters show all activity, active work or entries that need attention. Individual operations can be expanded. Refreshing Files restores server activity. Browser uploads and synchronous operations belong to the current page.
 
 ## Workers, history and permissions
