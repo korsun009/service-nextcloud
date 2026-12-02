@@ -37,11 +37,11 @@ class FileOperationQueue {
 		return $this->one($qb);
 	}
 
-	public function enqueue(string $owner, string $requestId, string $operation, string $payloadHash, array $entries, ?array $publicContext = null): string {
+	public function enqueue(string $owner, string $requestId, string $operation, string $payloadHash, array $entries, ?array $publicContext = null, bool $compactReceipt = false): string {
 		$id = bin2hex(random_bytes(16));
 		$now = $this->time->getTime();
 		try {
-			$this->transaction(function () use ($id, $owner, $requestId, $operation, $payloadHash, $entries, $now, $publicContext): void {
+			$this->transaction(function () use ($id, $owner, $requestId, $operation, $payloadHash, $entries, $now, $publicContext, $compactReceipt): void {
 				// Serialise enqueue decisions across request owners, including shared mounts.
 				$lock = $this->db->getQueryBuilder()->update('files_op_admission');
 				$lock->set('id', $lock->createNamedParameter(1, IQueryBuilder::PARAM_INT))
@@ -59,6 +59,9 @@ class FileOperationQueue {
 					'created_at' => $now,
 					'updated_at' => $now,
 				];
+				if ($compactReceipt) {
+					$batch['compact_receipt'] = true;
+				}
 				if ($publicContext !== null) {
 					$batch['public_context'] = json_encode($publicContext, JSON_THROW_ON_ERROR);
 				}
@@ -94,7 +97,7 @@ class FileOperationQueue {
 					$done->set('state', $done->createNamedParameter('completed'))
 						->set('completed_at', $done->createNamedParameter($now, IQueryBuilder::PARAM_INT))
 						->where($this->eq($done, 'id', $id))->executeStatement();
-					$this->compactDavResult($id);
+					$this->compactClientResult($id);
 				}
 			});
 		} catch (Exception $error) {
@@ -140,6 +143,7 @@ class FileOperationQueue {
 			->andWhere($this->publicScope($recent, false))
 			->orderBy('created_at', 'DESC')->addOrderBy('id', 'DESC')
 			->andWhere($recent->expr()->notLike('request_id', $recent->createNamedParameter('dav:%')))
+			->andWhere($recent->expr()->eq('compact_receipt', $recent->createNamedParameter(false, IQueryBuilder::PARAM_BOOL)))
 			->andWhere($recent->expr()->gt('completed_at', $recent->createNamedParameter($this->time->getTime() - self::HISTORY_SECONDS, IQueryBuilder::PARAM_INT)))
 			->setMaxResults(50);
 		$qb->andWhere($qb->expr()->isNull('completed_at'));
@@ -323,18 +327,21 @@ class FileOperationQueue {
 				return false;
 			}
 			if ($states === []) {
-				$this->compactDavResult($id);
+				$this->compactClientResult($id);
 				return false;
 			}
 			return true;
 		});
 	}
 
-	private function compactDavResult(string $id): void {
+	private function compactClientResult(string $id): void {
 		$select = $this->db->getQueryBuilder();
 		$select->select('id')->from(self::BATCHES)->where($this->eq($select, 'id', $id))
 			->andWhere($select->expr()->isNull('public_context'))
-			->andWhere($select->expr()->like('request_id', $select->createNamedParameter('dav:%')));
+			->andWhere($select->expr()->orX(
+				$select->expr()->like('request_id', $select->createNamedParameter('dav:%')),
+				$select->expr()->eq('compact_receipt', $select->createNamedParameter(true, IQueryBuilder::PARAM_BOOL)),
+			));
 		if ($this->one($select) === null) {
 			return;
 		}
@@ -467,7 +474,12 @@ class FileOperationQueue {
 	private function insert(string $table, array $values): void {
 		$qb = $this->db->getQueryBuilder()->insert($table);
 		foreach ($values as $column => $value) {
-			$qb->setValue($column, $qb->createNamedParameter($value, is_int($value) ? IQueryBuilder::PARAM_INT : IQueryBuilder::PARAM_STR));
+			$type = match (true) {
+				is_int($value) => IQueryBuilder::PARAM_INT,
+				is_bool($value) => IQueryBuilder::PARAM_BOOL,
+				default => IQueryBuilder::PARAM_STR,
+			};
+			$qb->setValue($column, $qb->createNamedParameter($value, $type));
 		}
 		$qb->executeStatement();
 	}

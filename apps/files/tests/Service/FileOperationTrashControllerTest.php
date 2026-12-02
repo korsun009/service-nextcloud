@@ -78,6 +78,19 @@ class FileOperationTrashControllerTest extends TestCase {
 		self::assertSame('batch-1', $response->getData()['id']);
 	}
 
+	public function testCompactEmptyTrashKeepsTheOriginalClientRequestId(): void {
+		$uuid = '12345678-1234-1234-1234-123456789abc';
+		$queue = $this->createMock(FileOperationQueue::class);
+		$queue->expects(self::once())->method('findRequest')->with('owner', $uuid)->willReturn(null);
+		$queue->expects(self::once())->method('enqueue')->with('owner', $uuid, 'delete', hash('sha256', 'empty-trash'), [], null, true)->willReturn('batch');
+		$queue->method('get')->willReturn(['id' => 'batch']);
+		$trash = $this->createStub(ITrashManager::class);
+		$trash->method('listTrashRoot')->willReturn([]);
+		$request = $this->createStub(IRequest::class);
+		$request->method('getHeader')->willReturnMap([['X-NC-Operation-Queue', '1'], ['X-NC-Operation-Client', 'android']]);
+		self::assertSame(202, $this->controller($queue, $trash, request: $request)->emptyTrash($uuid)->getStatus());
+	}
+
 	public function testUnacceptedClientModeDoesNotEnumerateTrash(): void {
 		$queue = $this->createMock(FileOperationQueue::class);
 		$queue->expects($this->never())->method('enqueue');
@@ -208,6 +221,7 @@ class FileOperationTrashControllerTest extends TestCase {
 		bool $filesystemAllowed = true,
 		bool $deletionAllowed = true,
 		bool $lockingEnabled = true,
+		?IRequest $request = null,
 	): FileOperationTrashController {
 		$user = $this->createStub(IUser::class);
 		$user->method('getUID')->willReturn('owner');
@@ -230,7 +244,7 @@ class FileOperationTrashControllerTest extends TestCase {
 		);
 		return new FileOperationTrashController(
 			'files',
-			$this->createStub(IRequest::class),
+			$request ?? $this->createStub(IRequest::class),
 			$session,
 			$settings,
 			$queue,
