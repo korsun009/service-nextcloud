@@ -45,6 +45,23 @@ class FileOperationBatchControllerTest extends TestCase {
 		return new FileOperationBatchController('files', $request ?? $this->createStub(IRequest::class), $session, $settings, $queue, $jobs, $executor, $lockdown, new NullLogger());
 	}
 
+	public function testSessionReceiptIsPrivateAndCannotBeUsedWithAForgedCommand(): void {
+		$source = ['source' => self::SOURCE, 'fileId' => 42];
+		$executor = $this->createMock(FileOperationExecutor::class);
+		$executor->expects(self::once())->method('validate')->with('owner', 'delete', $source, true)->willReturn($source);
+		$executor->expects(self::once())->method('execute')->with('owner', 'delete', $source, true)->willReturn([
+			'status' => 'succeeded', 'reverse' => ['operation' => 'restore', 'entry' => $source],
+		]);
+		$queue = $this->createMock(FileOperationQueue::class);
+		$queue->expects(self::never())->method('enqueue');
+		$controller = $this->controller($queue, $executor, $this->createStub(IJobList::class), false);
+		$receipt = $controller->executeInSession('delete', $source)->getData()['receipt'];
+		self::assertStringNotContainsString(self::SOURCE, $receipt);
+		self::assertSame(409, $controller->executeInSession('delete', $source, $receipt)->getStatus());
+		self::assertSame(409, $controller->executeInSession(receipt: strrev($receipt))->getStatus());
+		self::assertSame(400, $controller->executeInSession('restore', $source)->getStatus());
+	}
+
 	public function testCompactClientCanRecoverAnExistingReceiptAndDiscoverSupportBeforeSending(): void {
 		$uuid = '12345678-1234-1234-1234-123456789abc';
 		$id = str_repeat('b', 32);
@@ -52,7 +69,7 @@ class FileOperationBatchControllerTest extends TestCase {
 		$queue->expects(self::exactly(2))->method('findRequest')->with('owner', $uuid)->willReturn(null, ['id' => $id]);
 		$queue->method('get')->willReturn(['id' => $id]);
 		$request = $this->createStub(IRequest::class);
-		$request->method('getHeader')->willReturnMap([['X-NC-Operation-Queue', '1'], ['X-NC-Operation-Client', 'android']]);
+		$request->method('getHeader')->willReturnMap([['X-NC-Operation-History', ''], ['X-NC-Operation-Queue', '1'], ['X-NC-Operation-Client', 'android']]);
 		$controller = $this->controller($queue, $this->createStub(FileOperationExecutor::class), $this->createStub(IJobList::class), false, request: $request);
 		foreach ([404, 200] as $status) {
 			$response = $controller->showClientRequest($uuid);
@@ -73,7 +90,7 @@ class FileOperationBatchControllerTest extends TestCase {
 		$executor = $this->createStub(FileOperationExecutor::class);
 		$executor->method('validate')->willReturnArgument(2);
 		$request = $this->createStub(IRequest::class);
-		$request->method('getHeader')->willReturnMap([['X-NC-Operation-Queue', $version], ['X-NC-Operation-Client', $client]]);
+		$request->method('getHeader')->willReturnMap([['X-NC-Operation-History', ''], ['X-NC-Operation-Queue', $version], ['X-NC-Operation-Client', $client]]);
 		self::assertSame(202, $this->controller($queue, $executor, $this->createStub(IJobList::class), true, request: $request)->submit($uuid, 'delete', $entries)->getStatus());
 	}
 

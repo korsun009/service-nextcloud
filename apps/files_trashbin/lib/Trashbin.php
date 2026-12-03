@@ -51,6 +51,7 @@ use OCP\IRequest;
 use OCP\IURLGenerator;
 use OCP\IUser;
 use OCP\IUserManager;
+use OCP\IUserSession;
 use OCP\Lock\ILockingProvider;
 use OCP\Lock\LockedException;
 use OCP\Server;
@@ -109,14 +110,14 @@ class Trashbin implements IEventListener {
 		// to a remote user with a federated cloud ID we use the current logged-in
 		// user. We need a valid local user to move the file to the right trash bin
 		if (!$userManager->userExists($uid)) {
-			$uid = OC_User::getUser();
+			$uid = Server::get(IUserSession::class)->getUser()?->getUID();
 		}
 		if (!$uid) {
 			// no owner, usually because of share link from ext storage
 			return [null, null];
 		}
 		Filesystem::initMountPoints($uid);
-		if ($uid !== OC_User::getUser()) {
+		if ($uid !== Server::get(IUserSession::class)->getUser()?->getUID()) {
 			$info = Filesystem::getFileInfo($filename);
 			$ownerView = new View('/' . $uid . '/files');
 			try {
@@ -444,6 +445,9 @@ class Trashbin implements IEventListener {
 				Util::emitHook('\OCA\Files_Trashbin\Trashbin', 'post_moveToTrash', ['filePath' => Filesystem::normalizePath($file_path),
 					'trashPath' => Filesystem::normalizePath(static::getTrashFilename($filename, $timestamp))]);
 
+				if (self::$deletionObserver !== null && $user === $owner) {
+					(self::$deletionObserver)($owner, $file_path, $filename, $timestamp, $trashStorage, $trashInternalPath);
+				}
 				self::retainVersions($filename, $owner, $ownerPath, $timestamp);
 
 				// if owner !== user we need to also add a copy to the users trash
@@ -464,6 +468,19 @@ class Trashbin implements IEventListener {
 
 		return $moveSuccessful;
 	}
+
+	/** Scope a receipt to this synchronous deletion, while the trash entry is locked. */
+	public static function observeDeletion(\Closure $observer, \Closure $delete): mixed {
+		$previous = self::$deletionObserver;
+		self::$deletionObserver = $observer;
+		try {
+			return $delete();
+		} finally {
+			self::$deletionObserver = $previous;
+		}
+	}
+
+	private static ?\Closure $deletionObserver = null;
 
 	private static function getConfiguredTrashbinSize(string $user): int|float {
 		$userConfig = Server::get(IUserConfig::class);
@@ -490,7 +507,7 @@ class Trashbin implements IEventListener {
 	 */
 	private static function retainVersions($filename, $owner, $ownerPath, $timestamp) {
 		if (Server::get(IAppManager::class)->isEnabledForUser('files_versions') && !empty($ownerPath)) {
-			$user = OC_User::getUser();
+			$user = Server::get(IUserSession::class)->getUser()?->getUID();
 			$rootView = new View('/');
 
 			if ($rootView->is_dir($owner . '/files_versions/' . $ownerPath)) {
@@ -564,7 +581,7 @@ class Trashbin implements IEventListener {
 	 * @return bool true on success, false otherwise
 	 */
 	public static function restore($file, $filename, $timestamp) {
-		$user = OC_User::getUser();
+		$user = Server::get(IUserSession::class)->getUser()?->getUID();
 		if (!$user) {
 			throw new \Exception('Tried to restore a file while not logged in');
 		}
@@ -668,7 +685,7 @@ class Trashbin implements IEventListener {
 	 */
 	private static function restoreVersions(View $view, $file, $filename, $uniqueFilename, $location, $timestamp) {
 		if (Server::get(IAppManager::class)->isEnabledForUser('files_versions')) {
-			$user = OC_User::getUser();
+			$user = Server::get(IUserSession::class)->getUser()?->getUID();
 			$rootView = new View('/');
 
 			$target = Filesystem::normalizePath('/' . $location . '/' . $uniqueFilename);

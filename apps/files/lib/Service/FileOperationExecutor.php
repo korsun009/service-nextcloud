@@ -23,6 +23,7 @@ use OCA\Files_Trashbin\Trash\ITrashItem;
 use OCA\Files_Trashbin\Trash\ITrashManager;
 use OCA\Files_Trashbin\Trash\LegacyTrashBackend;
 use OCA\Files_Trashbin\Trash\TrashItem;
+use OCA\Files_Trashbin\Storage as TrashStorage;
 use OCA\Files_Trashbin\Trashbin;
 use OCP\App\IAppManager;
 use OCP\IAppConfig;
@@ -82,14 +83,14 @@ class FileOperationExecutor {
 	 * Validate a submission from the authenticated Files session and capture the source
 	 * identity at submission time if it was missing from the client metadata.
 	 */
-	public function validate(string $uid, string $operation, array $entry): array {
+	public function validate(string $uid, string $operation, array $entry, bool $inSession = false): array {
 		$owner = $this->session->getUser();
 		if ($owner === null || $owner->getUID() !== $uid || !$owner->isEnabled() || !$this->lockdown->canAccessFilesystem()) {
 			throw new InvalidArgumentException('The file operation owner is unavailable');
 		}
 
 		$entry = $this->normalizeEntry($uid, $operation, $entry);
-		$externalMounts = $this->externalMountFingerprint($entry);
+		$externalMounts = $this->externalMountFingerprint($entry, $inSession);
 		if ($externalMounts !== null) {
 			$entry['externalMounts'] = $externalMounts;
 		}
@@ -131,6 +132,22 @@ class FileOperationExecutor {
 			$entry['fileId'] ??= $this->findSourceId($owner, $entry['source']);
 			if (isset($entry['fileId'])) {
 				$entry['reservations'] = [FileOperationIdentity::forTrash(rawurldecode($entry['source']))];
+				if ($operation === 'restore') {
+					$target = $this->identity->forDestination($this->rootFolder->getUserFolder($uid), $this->relativeFilePath($entry['destination']));
+					if ($target === null) {
+						$entry['admissionError'] = 'operation_path_unavailable';
+					} else {
+						$entry['reservations'][] = $target;
+					}
+				}
+				if ($operation === 'restore') {
+					$target = $this->identity->forDestination($this->rootFolder->getUserFolder($uid), $this->relativeFilePath($entry['destination']));
+					if ($target === null || $target['fileId'] !== null) {
+						$entry['admissionError'] = 'destination_unavailable';
+					} else {
+						$entry['reservations'][] = $target;
+					}
+				}
 			}
 		}
 		if (($entry['overwrite'] ?? false) && !isset($entry['destinationEtag'])) {
@@ -156,8 +173,11 @@ class FileOperationExecutor {
 	 *
 	 * @return array{status: 'succeeded'|'failed'|'conflict'|'uncertain', error?: string}
 	 */
-	public function execute(string $uid, string $operation, array $entry): array {
+	public function execute(string $uid, string $operation, array $entry, bool $inSession = false): array {
 		$externalMounts = $entry['externalMounts'] ?? null;
+		if ((isset($entry['sourceEtag']) || ($entry['requireTrash'] ?? false)) && !$this->config->getSystemValueBool('filelocking.enabled', true)) {
+			return ['status' => 'failed', 'error' => 'undo_unavailable'];
+		}
 		try {
 			$entry = $this->normalizeEntry($uid, $operation, $entry);
 		} catch (InvalidArgumentException) {
@@ -186,16 +206,32 @@ class FileOperationExecutor {
 		}
 
 		$previousUser = $this->session->getUser();
-		$previousSetup = $previousUser !== null && $this->setupManager->isSetupComplete($previousUser);
+		if ($inSession && ($previousUser?->getUID() !== $uid || !$this->lockdown->canAccessFilesystem())) {
+			return ['status' => 'failed', 'error' => 'operation_forbidden'];
+		}
+		$previousSetup = !$inSession && $previousUser !== null && $this->setupManager->isSetupComplete($previousUser);
 		$mutationMayHaveStarted = false;
 		try {
-			$this->setupManager->tearDown();
-			$this->session->setVolatileActiveUser($owner);
-			$this->setupManager->setupForUser($owner);
-			if ($this->externalMountFingerprint($entry) !== $externalMounts) {
+			if (!$inSession) {
+				$this->setupManager->tearDown();
+				$this->session->setVolatileActiveUser($owner);
+				$this->setupManager->setupForUser($owner);
+			}
+			if ($this->externalMountFingerprint($entry, $inSession) !== $externalMounts) {
 				return ['status' => 'conflict', 'error' => 'external_storage_changed'];
 			}
-			return $this->executeDav($owner, $operation, $entry, $mutationMayHaveStarted);
+			$result = $operation === 'restore'
+				? $this->executeRestore($owner, $entry, $mutationMayHaveStarted)
+				: $this->executeDav($owner, $operation, $entry, $mutationMayHaveStarted);
+			if (isset($result['reverse'])) {
+				try {
+					$result['reverse']['externalMounts'] = $this->externalMountFingerprint($result['reverse']['entry'], $inSession);
+				} catch (Throwable) {
+					// The write completed, but its inverse cannot be bound to the current mounts.
+					unset($result['reverse']);
+				}
+			}
+			return $result;
 		} catch (FileOperationRequiresClientSession) {
 			return ['status' => 'failed', 'error' => 'requires_client_session'];
 		} catch (LockedException $error) {
@@ -210,19 +246,82 @@ class FileOperationExecutor {
 		} catch (Throwable $error) {
 			return $this->unexpectedResult($error, $mutationMayHaveStarted);
 		} finally {
-			try {
-				$this->setupManager->tearDown();
-			} finally {
-				$this->session->setVolatileActiveUser($previousUser);
-				if ($previousSetup) {
-					$this->setupManager->setupForUser($previousUser);
+			if (!$inSession) {
+				try {
+					$this->setupManager->tearDown();
+				} finally {
+					$this->session->setVolatileActiveUser($previousUser);
+					if ($previousSetup) {
+						$this->setupManager->setupForUser($previousUser);
+					}
 				}
 			}
 		}
 	}
 
-	private function externalMountFingerprint(array $entry): ?string {
-		if ($this->encryption->isEnabled() && ($this->encryption->getDefaultEncryptionModuleId() !== 'OC_DEFAULT_MODULE'
+	private function reversePublished(IStorage $storage, string $internal, array $original, string $operation): ?array {
+		try {
+			$cached = $storage->getCache()->get($internal);
+			if (!$cached || $cached->getId() <= 0 || !$this->isValidEtag($etag = '"' . $cached->getEtag() . '"')) {
+				return null;
+			}
+			$entry = ['source' => $original['destination'], 'fileId' => $cached->getId(), 'sourceEtag' => $etag];
+			if ($operation === 'move') {
+				$entry['destination'] = $original['source'];
+			} else {
+				$entry['requireTrash'] = true;
+			}
+			return ['operation' => $operation === 'move' ? 'move' : 'delete', 'entry' => $entry];
+		} catch (Throwable) {
+			return null;
+		}
+	}
+
+	private function executeRestore(IUser $owner, array $entry, bool &$started): array {
+		if (!$this->apps->isEnabledForUser('files_trashbin', $owner) || !$this->config->getSystemValueBool('filelocking.enabled', true)) {
+			return ['status' => 'failed', 'error' => 'undo_unavailable'];
+		}
+		$name = rawurldecode(basename($entry['source']));
+		$item = Server::get(ITrashManager::class)->getTrashRootItem($owner, $name);
+		if (!$item instanceof TrashItem || !$item->getTrashBackend() instanceof LegacyTrashBackend
+			|| $item->getTrashRecordId() !== $entry['trashRecordId'] || $item->getId() !== $entry['fileId']) {
+			return ['status' => 'conflict', 'error' => 'source_changed'];
+		}
+		$root = '/' . $owner->getUID();
+		$from = Filesystem::normalizePath($root . '/files_trashbin/files/' . $name);
+		$to = Filesystem::normalizePath($root . '/files/' . $this->relativeFilePath($entry['destination']));
+		$reverse = null;
+		$ok = View::withMutationGuard(
+			function (string $op, array $paths) use ($from, $to, $owner, $item, $entry, &$started): void {
+				if ($op !== 'move' || !isset($paths[$from])) {
+					return;
+				}
+				if (!isset($paths[$to]) || $paths[$to][0]->file_exists($paths[$to][1])) {
+					throw new PreconditionFailed('Original destination is unavailable');
+				}
+				$current = Trashbin::getExtraData($owner->getUID(), (string)$item->getDeletedTime());
+				if (($current[$item->getName()][$item->getDeletedTime()]['recordId'] ?? null) !== $entry['trashRecordId']) {
+					throw new PreconditionFailed('Trash entry changed');
+				}
+				$this->checkLockedIdentity($paths[$from], $entry['fileId']);
+				$started = true;
+			},
+			static fn () => Trashbin::restore($item->getTrashPath(), $item->getName(), $item->getDeletedTime()),
+			null,
+			function (string $path, IStorage $storage, string $internal) use ($to, $entry, &$reverse): void {
+				if ($path === $to) {
+					$reverse = $this->reversePublished($storage, $internal, $entry, 'restore');
+				}
+			}
+		);
+		if (!$ok || !$started) {
+			return ['status' => $started ? 'uncertain' : 'failed', 'error' => 'restore_failed'];
+		}
+		return $reverse === null ? ['status' => 'succeeded'] : ['status' => 'succeeded', 'reverse' => $reverse];
+	}
+
+	private function externalMountFingerprint(array $entry, bool $inSession = false): ?string {
+		if (!$inSession && $this->encryption->isEnabled() && ($this->encryption->getDefaultEncryptionModuleId() !== 'OC_DEFAULT_MODULE'
 			|| !$this->appConfig->getValueBool('encryption', 'useMasterKey', true))) {
 			throw new FileOperationRequiresClientSession();
 		}
@@ -236,7 +335,7 @@ class FileOperationExecutor {
 			$path = Filesystem::normalizePath('/' . $uid . '/files/' . $relativePath);
 			$mounts = [$this->rootFolder->getMount($path), ...$this->rootFolder->getMountsIn($path)];
 			foreach ($mounts as $mount) {
-				if ($this->isSessionMount($mount)) {
+				if (!$inSession && $this->isSessionMount($mount)) {
 					throw new FileOperationRequiresClientSession();
 				}
 				if ($mount instanceof ExternalMountPoint || $mount->getMountType() === 'external') {
@@ -359,7 +458,41 @@ class FileOperationExecutor {
 		$beforeTrashDelete = null;
 		$afterTrashDelete = null;
 		$invoke = static fn () => $server->invokeMethod($davRequest, $response);
+		$reverse = null;
 		$invokeWithTrashGuard = $invoke;
+		if ($operation === 'delete' && $sourcePath !== null && $this->apps->isEnabledForUser('files_trashbin', $owner)) {
+			$invokeWithTrashGuard = static function () use ($owner, $entry, &$reverse, $invoke) {
+				return Trashbin::observeDeletion(
+					static function (string $uid, string $file, string $name, int $timestamp, IStorage $storage, string $internal) use ($owner, $entry, &$reverse): void {
+						if ($uid !== $owner->getUID() || ltrim($file, '/') !== explode('/', rawurldecode($entry['source']), 3)[2]) {
+							return;
+						}
+						// Receipt capture must not turn a successful storage deletion into a failure.
+						try {
+							$record = Trashbin::getExtraData($uid, (string)$timestamp)[$name][$timestamp]['recordId'] ?? null;
+							$cached = $storage->getCache()->get($internal);
+							if ($record && $cached && $cached->getId() > 0) {
+								$reverse = ['operation' => 'restore', 'entry' => [
+									'source' => 'trashbin/' . rawurlencode($uid) . '/trash/' . rawurlencode(Trashbin::getTrashFilename($name, $timestamp)),
+									'fileId' => $cached->getId(), 'trashRecordId' => $record, 'destination' => $entry['source'],
+								]];
+							}
+						} catch (Throwable) {
+							// Backends without an exact deletion identity cannot offer undo.
+						}
+					},
+					$invoke,
+				);
+			};
+		}
+		if ($entry['requireTrash'] ?? false) {
+			if (!$this->apps->isEnabledForUser('files_trashbin', $owner) || pathinfo($source, PATHINFO_EXTENSION) === 'part'
+				|| Server::get(\OCP\IRequest::class)->getHeader('X-NC-Skip-Trashbin') === 'true') {
+				return ['status' => 'failed', 'error' => 'trash_unavailable'];
+			}
+			$trashDelete = $invokeWithTrashGuard;
+			$invokeWithTrashGuard = static fn () => TrashStorage::requireTrash($entry['fileId'], $trashDelete);
+		}
 		if (isset($entry['trashRecordId'])) {
 			$invokeWithTrashGuard = static function () use ($owner, $source, $entry, &$beforeTrashDelete, &$afterTrashDelete, $invoke): void {
 				Trashbin::withSnapshotDeletion(
@@ -384,7 +517,10 @@ class FileOperationExecutor {
 				} elseif ($mutation !== $operation || $sourcePath === null || !isset($paths[$sourcePath])) {
 					return;
 				} else {
-					$this->checkLockedIdentity($paths[$sourcePath], $entry['fileId']);
+					$this->checkLockedIdentity($paths[$sourcePath], $entry['fileId'], $entry['sourceEtag'] ?? null);
+					if (($entry['requireTrash'] ?? false) && ($paths[$sourcePath][1] === '' || !$paths[$sourcePath][0]?->instanceOfStorage(TrashStorage::class))) {
+						throw new PreconditionFailed('This storage cannot move the object to the trash');
+					}
 					if (isset($entry['trashRecordId'])) {
 						if (!$paths[$sourcePath][0]?->instanceOfStorage(ILockingStorage::class)) {
 							throw new PreconditionFailed('The queued trash object cannot be locked');
@@ -418,10 +554,15 @@ class FileOperationExecutor {
 					$afterTrashDelete();
 				}
 				: null,
+			function (string $path, IStorage $storage, string $internal) use ($destinationPath, $entry, $operation, &$reverse): void {
+				if ($destinationPath === $path && !($entry['overwrite'] ?? false)) {
+					$reverse = $this->reversePublished($storage, $internal, $entry, $operation);
+				}
+			},
 		);
 		$status = $response->getStatus();
 		if (in_array($status, [200, 201, 204], true) && $mutationMayHaveStarted) {
-			return ['status' => 'succeeded'];
+			return $reverse === null ? ['status' => 'succeeded'] : ['status' => 'succeeded', 'reverse' => $reverse];
 		}
 		if ($mutationMayHaveStarted || $status === 207) {
 			return ['status' => 'uncertain', 'error' => 'operation_result_uncertain'];
@@ -515,10 +656,10 @@ class FileOperationExecutor {
 	}
 
 	private function normalizeEntry(string $uid, string $operation, array $entry): array {
-		if (!in_array($operation, ['move', 'copy', 'delete'], true)) {
+		if (!in_array($operation, ['move', 'copy', 'delete', 'restore'], true)) {
 			throw new InvalidArgumentException('Unsupported file operation');
 		}
-		$normalized = ['source' => $this->normalizePath($uid, $entry['source'] ?? null, $operation === 'delete')];
+		$normalized = ['source' => $this->normalizePath($uid, $entry['source'] ?? null, in_array($operation, ['delete', 'restore'], true))];
 		if ($operation !== 'delete') {
 			$destination = $this->normalizePath($uid, $entry['destination'] ?? null);
 			if ($this->pathsOverlap($normalized['source'], $destination)) {
@@ -545,12 +686,24 @@ class FileOperationExecutor {
 			$normalized['fileId'] = $entry['fileId'];
 		}
 		if (array_key_exists('trashRecordId', $entry)) {
-			if ($operation !== 'delete' || !str_starts_with($normalized['source'], 'trashbin/')
+			if (!in_array($operation, ['delete', 'restore'], true) || !str_starts_with($normalized['source'], 'trashbin/')
 				|| substr_count($normalized['source'], '/') !== 3
 				|| ($entry['trashRecordId'] !== null && (!isset($normalized['fileId']) || !is_int($entry['trashRecordId']) || $entry['trashRecordId'] <= 0))) {
 				throw new InvalidArgumentException('Invalid source trash record ID');
 			}
 			$normalized['trashRecordId'] = $entry['trashRecordId'];
+		}
+		if (isset($entry['requireTrash'])) {
+			if (!is_bool($entry['requireTrash']) || $operation !== 'delete' || !str_starts_with($normalized['source'], 'files/')) {
+				throw new InvalidArgumentException('Invalid trash requirement');
+			}
+			$normalized['requireTrash'] = $entry['requireTrash'];
+		}
+		if (isset($entry['sourceEtag'])) {
+			if (!$this->isValidEtag($entry['sourceEtag'])) {
+				throw new InvalidArgumentException('Invalid source ETag');
+			}
+			$normalized['sourceEtag'] = $entry['sourceEtag'];
 		}
 		return $normalized;
 	}

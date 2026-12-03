@@ -87,7 +87,7 @@ class FileOperationTrashControllerTest extends TestCase {
 		$trash = $this->createStub(ITrashManager::class);
 		$trash->method('listTrashRoot')->willReturn([]);
 		$request = $this->createStub(IRequest::class);
-		$request->method('getHeader')->willReturnMap([['X-NC-Operation-Queue', '1'], ['X-NC-Operation-Client', 'android']]);
+		$request->method('getHeader')->willReturnMap([['X-NC-Operation-History', ''], ['X-NC-Operation-Queue', '1'], ['X-NC-Operation-Client', 'android']]);
 		self::assertSame(202, $this->controller($queue, $trash, request: $request)->emptyTrash($uuid)->getStatus());
 	}
 

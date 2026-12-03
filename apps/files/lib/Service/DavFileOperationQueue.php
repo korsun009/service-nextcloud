@@ -98,6 +98,13 @@ class DavFileOperationQueue {
 			array_map($request->getHeader(...), $conditions),
 		]));
 
+		$requireTrash = $request->getHeader('X-NC-Require-Trash') === 'true';
+		if ($requireTrash) {
+			if ($method !== 'DELETE') {
+				return $this->error($response, 400, 'invalid_operation_entry');
+			}
+			$hash = hash('sha256', $hash . ':require-trash');
+		}
 		$prior = $this->queue->findRequest($owner, $requestId);
 		if ($prior !== null) {
 			return hash_equals($prior['payload_hash'], $hash)
@@ -111,10 +118,13 @@ class DavFileOperationQueue {
 		}
 		if (($depth !== null && strtolower($depth) !== 'infinity')
 			|| array_any($conditions, static fn (string $name): bool => $request->getHeader($name) !== null)) {
-			return true;
+			return $requireTrash ? $this->error($response, 409, 'requires_client_session') : true;
 		}
 
 		$entry = ['source' => $this->encodePath($source)];
+		if ($requireTrash) {
+			$entry['requireTrash'] = true;
+		}
 		if ($fileId !== null) {
 			if (!ctype_digit($fileId) || (int)$fileId < 1 || (string)(int)$fileId !== ltrim($fileId, '0')) {
 				return $this->error($response, 400, 'invalid_operation_file_id');
@@ -138,7 +148,7 @@ class DavFileOperationQueue {
 		try {
 			$entry = $this->executor->validate($owner, $operation, $entry);
 		} catch (FileOperationRequiresClientSession) {
-			return true;
+			return $requireTrash ? $this->error($response, 409, 'requires_client_session') : true;
 		} catch (InvalidArgumentException) {
 			return $this->error($response, 400, 'invalid_operation_entry');
 		}
@@ -146,7 +156,7 @@ class DavFileOperationQueue {
 			return $this->error($response, 404, 'source_identity_unavailable');
 		}
 		try {
-			$id = $this->queue->enqueue($owner, $requestId, $operation, $hash, [$entry]);
+			$id = $this->queue->enqueue($owner, $requestId, $operation, $hash, [$entry], fullHistory: $request->getHeader(FileOperationClientProtocol::HISTORY_HEADER) === 'full');
 		} catch (DomainException) {
 			return $this->error($response, 409, 'request_id_conflict');
 		}
