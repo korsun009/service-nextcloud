@@ -55,6 +55,15 @@ class FileOperationQueueTest extends TestCase {
 		parent::tearDown();
 	}
 
+	public function testFirstAdmissionCreatesTheMissingMutexRow(): void {
+		$drop = $this->db->getQueryBuilder();
+		$drop->delete('files_op_admission')->where($drop->expr()->eq('id', $drop->createNamedParameter(1, IQueryBuilder::PARAM_INT)))->executeStatement();
+		$this->batchIds[] = $this->queue->enqueue($this->owner, 'first-mutex', 'delete', hash('sha256', 'first'), [['source' => 'files/a/source']]);
+		$qb = $this->db->getQueryBuilder();
+		$qb->select('id')->from('files_op_admission')->where($qb->expr()->eq('id', $qb->createNamedParameter(1, IQueryBuilder::PARAM_INT)));
+		self::assertEquals([1], $qb->executeQuery()->fetchFirstColumn());
+	}
+
 	public function testForgetFinishesCurrentItemBeforeReleasingItsReservation(): void {
 		$source = ['storage' => 999, 'fileId' => 123, 'path' => 'qa/test'];
 		$this->batchIds[] = $id = $this->queue->enqueue($this->owner, 'cancel', 'delete', hash('sha256', 'cancel'), [
@@ -104,6 +113,15 @@ class FileOperationQueueTest extends TestCase {
 		self::assertSame(['succeeded', 'skipped'], array_column($receipt['entries'], 'status'));
 		self::assertSame(['', ''], array_column($receipt['entries'], 'source'));
 		self::assertSame($id, $this->queue->findRequest($this->owner, $request)['id']);
+		self::assertSame('operation_cancelled', $receipt['entries'][1]['error']);
+		self::assertSame(['succeeded' => 1, 'skipped' => 1], $this->queue->get($this->owner, $id, compact: true)['counts']);
+		self::assertSame(['entries' => [$receipt['entries'][0]], 'nextAfter' => 0], $this->queue->entryPage($this->owner, $id, -1, 1));
+		self::assertSame(['entries' => [$receipt['entries'][1]], 'nextAfter' => null], $this->queue->entryPage($this->owner, $id, 0, 1));
+		$items = $this->db->getQueryBuilder();
+		$items->select('ordinal')->from('files_op_items')->where($items->expr()->eq('batch_id', $items->createNamedParameter($id)));
+		self::assertSame([], $items->executeQuery()->fetchFirstColumn());
+		self::assertSame(1, $this->queue->forget($this->owner, $id));
+		self::assertSame($receipt, $this->queue->get($this->owner, $id));
 	}
 
 	public function testNativeFullHistoryRetainsNamesUntilExplicitlyCleared(): void {
