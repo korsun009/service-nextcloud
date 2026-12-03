@@ -206,19 +206,19 @@ class FileOperationBatchController extends OCSController {
 
 	#[NoAdminRequired]
 	#[OpenAPI(scope: OpenAPI::SCOPE_IGNORE)]
-	#[Route(type: Route::TYPE_API, verb: 'POST', url: '/api/v1/operation-batches/{id}/{action}', requirements: ['action' => 'undo|redo|retry'])]
+	#[Route(type: Route::TYPE_API, verb: 'POST', url: '/api/v1/operation-batches/{id}/{operationAction}', requirements: ['operationAction' => 'undo|redo|retry'])]
 	#[UserRateLimit(limit: 60, period: 60)]
-	public function manage(string $id, string $action, string $requestId, ?int $ordinal = null): DataResponse {
+	public function manage(string $id, string $operationAction, string $requestId, ?int $ordinal = null): DataResponse {
 		$owner = $this->session->getUser()?->getUID();
 		if ($owner === null || !$this->lockdown->canAccessFilesystem()) {
 			return new DataResponse(['code' => 'operation_forbidden'], Http::STATUS_FORBIDDEN);
 		}
-		if (!in_array($action, ['undo', 'redo', 'retry'], true) || ($ordinal !== null && $ordinal < 0)
+		if (!in_array($operationAction, ['undo', 'redo', 'retry'], true) || ($ordinal !== null && $ordinal < 0)
 			|| preg_match('/\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/i', $requestId) !== 1) {
 			return new DataResponse(['code' => 'invalid_operation_entry'], Http::STATUS_BAD_REQUEST);
 		}
-		$key = 'act:' . $action . ':' . strtolower($requestId);
-		$hash = hash('sha256', json_encode([$id, $action, $ordinal], JSON_THROW_ON_ERROR));
+		$key = 'act:' . $operationAction . ':' . strtolower($requestId);
+		$hash = hash('sha256', json_encode([$id, $operationAction, $ordinal], JSON_THROW_ON_ERROR));
 		$prior = $this->queue->findRequest($owner, $key);
 		if ($prior !== null) {
 			return hash_equals($prior['payload_hash'], $hash)
@@ -228,18 +228,18 @@ class FileOperationBatchController extends OCSController {
 		if (!$this->settings->isServerMode()) {
 			return new DataResponse(['code' => 'client_mode'], Http::STATUS_CONFLICT);
 		}
-		$batch = $this->queue->managementEntries($owner, $id, $action, $ordinal);
+		$batch = $this->queue->managementEntries($owner, $id, $operationAction, $ordinal);
 		if ($batch === null) {
 			return new DataResponse(['code' => 'operation_batch_not_found'], Http::STATUS_NOT_FOUND);
 		}
-		if ($action === 'redo' && $batch['action'] !== 'undo') {
+		if ($operationAction === 'redo' && $batch['action'] !== 'undo') {
 			return new DataResponse(['code' => 'redo_unavailable'], Http::STATUS_CONFLICT);
 		}
 
 		$entries = [];
 		$operation = null;
 		foreach ($batch['items'] as $original) {
-			if ($action === 'retry') {
+			if ($operationAction === 'retry') {
 				$command = ['operation' => $batch['operation'], 'entry' => $original];
 			} else {
 				$command = $original['reverse'] ?? null;
@@ -247,16 +247,16 @@ class FileOperationBatchController extends OCSController {
 			$entry = $command['entry'] ?? [];
 			if (!isset($entry['fileId']) || empty($entry['source'])
 				|| (str_starts_with($entry['source'], 'trashbin/') && !isset($entry['trashRecordId']))) {
-				$entries[] = ['source' => $original['source'], 'admissionError' => $action . '_unavailable'];
+				$entries[] = ['source' => $original['source'], 'admissionError' => $operationAction . '_unavailable'];
 				continue;
 			}
 			$operation ??= $command['operation'];
 			if ($operation !== $command['operation']) {
-				return new DataResponse(['code' => $action . '_unavailable'], Http::STATUS_CONFLICT);
+				return new DataResponse(['code' => $operationAction . '_unavailable'], Http::STATUS_CONFLICT);
 			}
 			try {
 				$validated = $this->executor->validate($owner, $operation, $entry);
-				$expectedMounts = $action === 'retry' ? ($original['externalMounts'] ?? null) : ($command['externalMounts'] ?? null);
+				$expectedMounts = $operationAction === 'retry' ? ($original['externalMounts'] ?? null) : ($command['externalMounts'] ?? null);
 				if ($expectedMounts !== ($validated['externalMounts'] ?? null)) {
 					$validated['admissionError'] = 'external_storage_changed';
 				}
@@ -268,7 +268,7 @@ class FileOperationBatchController extends OCSController {
 			}
 		}
 		if ($operation === null) {
-			return new DataResponse(['code' => $action . '_unavailable'], Http::STATUS_CONFLICT);
+			return new DataResponse(['code' => $operationAction . '_unavailable'], Http::STATUS_CONFLICT);
 		}
 		try {
 			$newId = $this->queue->enqueue($owner, $key, $operation, $hash, $entries);
