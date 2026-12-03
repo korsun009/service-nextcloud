@@ -114,6 +114,7 @@ class File extends Node implements IFile {
 	 */
 	#[\Override]
 	public function put($data) {
+		$createOnly = $this->requiresCreateOnly();
 		try {
 			$exists = $this->fileView->file_exists($this->path);
 			if ($exists && !$this->info->isUpdateable()) {
@@ -177,7 +178,9 @@ class File extends Node implements IFile {
 						throw new FileLocked($e->getMessage(), $e->getCode(), $e);
 					}
 				}
-				$this->checkCreateOnly($storage, $internalPath);
+				if ($createOnly) {
+					$this->checkCreateOnly($storage, $internalPath);
+				}
 			}
 
 			if (!is_resource($data)) {
@@ -327,7 +330,9 @@ class File extends Node implements IFile {
 
 				// rename to correct path
 				try {
-					$this->checkCreateOnly($storage, $internalPath);
+					if ($createOnly) {
+						$this->checkCreateOnly($storage, $internalPath);
+					}
 					$renameOkay = $storage->moveFromStorage($partStorage, $internalPartPath, $internalPath);
 					$fileExists = $storage->file_exists($internalPath);
 					if ($renameOkay === false || $fileExists === false) {
@@ -412,15 +417,25 @@ class File extends Node implements IFile {
 		}
 	}
 
+	private function requiresCreateOnly(): bool {
+		if ($this->request->getHeader(ChunkingPlugin::CREATE_ONLY) !== '1') {
+			return false;
+		}
+		// Chunk retries may replace a part in the internal /<uid>/uploads/<workspace>/<number> collection.
+		// User-visible paths are under /<uid>/files/, including a user folder named "uploads".
+		$absolute = Filesystem::normalizePath($this->fileView->getAbsolutePath($this->path));
+		if ($this->request->getMethod() === 'PUT' && preg_match('~^/[^/]+/uploads/[^/]+/[0-9]+$~D', $absolute) === 1) {
+			return false;
+		}
+		if (!Server::get(IConfig::class)->getSystemValueBool('filelocking.enabled', true)
+			|| preg_match('~^/[^/]+/files/.+~sD', $absolute) !== 1) {
+			throw new PreconditionFailed('The destination cannot be locked for creation');
+		}
+		return true;
+	}
+
 	// The initial DAV precondition check precedes the write lock and can race with a concurrent creator.
 	private function checkCreateOnly(IStorage $storage, string $path): void {
-		if ($this->request->getHeader(ChunkingPlugin::CREATE_ONLY) !== '1') {
-			return;
-		}
-		// PUTs inside the upload collection replace chunks when retried. Only the final name is protected.
-		if ($this->request->getMethod() === 'PUT' && $this->request->getHeader('Destination') !== '') {
-			return;
-		}
 		if ($storage->file_exists($path)) {
 			$this->changeLock(ILockingProvider::LOCK_SHARED);
 			throw new PreconditionFailed('The destination already exists');
