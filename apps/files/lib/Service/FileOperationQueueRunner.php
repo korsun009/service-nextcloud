@@ -34,6 +34,7 @@ class FileOperationQueueRunner {
 				if ($entry === null) {
 					break;
 				}
+				$result = [];
 				try {
 					$result = isset($batch['public_context'])
 						? $this->publicExecutor->execute(json_decode($batch['public_context'], true, flags: JSON_THROW_ON_ERROR), $batch['operation'], $entry['payload'])
@@ -53,7 +54,9 @@ class FileOperationQueueRunner {
 					$status = 'uncertain';
 					$error = 'result_unknown';
 				}
-				if (!$this->queue->finishEntry($batch['id'], $batch['claim_token'], $entry['ordinal'], $status, $error)) {
+				$payload = $status === 'succeeded' && !isset($batch['public_context']) && isset($result['reverse'])
+					? $entry['payload'] + ['reverse' => $result['reverse']] : null;
+				if (!$this->queue->finishEntry($batch['id'], $batch['claim_token'], $entry['ordinal'], $status, $error, $payload)) {
 					break;
 				}
 			} while (microtime(true) < $deadline);

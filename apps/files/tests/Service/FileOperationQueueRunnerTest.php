@@ -56,8 +56,8 @@ class FileOperationQueueRunnerTest extends TestCase {
 		(new FileOperationQueueRunner($queue, $executor, new NullLogger(), $this->createStub(PublicFileOperationExecutor::class)))->process('batch-id');
 
 		self::assertSame([
-			['batch-id', 'token', 0, 'conflict', 'destination_exists'],
-			['batch-id', 'token', 1, 'succeeded', null],
+			['batch-id', 'token', 0, 'conflict', 'destination_exists', null],
+			['batch-id', 'token', 1, 'succeeded', null, null],
 		], $records);
 	}
 

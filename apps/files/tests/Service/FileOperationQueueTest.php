@@ -55,6 +55,81 @@ class FileOperationQueueTest extends TestCase {
 		parent::tearDown();
 	}
 
+	public function testForgetFinishesCurrentItemBeforeReleasingItsReservation(): void {
+		$source = ['storage' => 999, 'fileId' => 123, 'path' => 'qa/test'];
+		$this->batchIds[] = $id = $this->queue->enqueue($this->owner, 'cancel', 'delete', hash('sha256', 'cancel'), [
+			['source' => 'files/a/test', 'reservations' => [$source]], ['source' => 'files/a/next'],
+		]);
+		$token = $this->queue->claim($id)['claim_token'];
+		self::assertSame(0, $this->queue->claimEntry($id, $token)['ordinal']);
+		self::assertSame(0, $this->queue->forget('another-user', $id));
+		self::assertSame(1, $this->queue->forget($this->owner, $id));
+		self::assertSame([], $this->queue->listRecent($this->owner));
+		self::assertSame(['test'], $this->queue->busy(fn () => ['test' => $source]));
+		self::assertNull($this->queue->claimEntry($id, $token));
+		self::assertFalse($this->queue->release($id, $token));
+		self::assertNull($this->queue->get($this->owner, $id));
+		self::assertSame([], $this->queue->busy(fn () => ['test' => $source]));
+	}
+
+	public function testManagementReceiptIsPrivateAndAmbiguousWorkCannotBeRetried(): void {
+		$payload = ['source' => 'files/a/test', 'fileId' => 17];
+		$this->batchIds[] = $id = $this->queue->enqueue($this->owner, 'manage', 'delete', hash('sha256', 'manage'), [$payload, $payload]);
+		$token = $this->queue->claim($id)['claim_token'];
+		$this->queue->claimEntry($id, $token);
+		$receipt = ['operation' => 'restore', 'entry' => ['trashRecordId' => 77]];
+		$this->queue->finishEntry($id, $token, 0, 'succeeded', null, $payload + ['reverse' => $receipt]);
+		$this->queue->claimEntry($id, $token);
+		$this->queue->finishEntry($id, $token, 1, 'uncertain', 'worker_interrupted');
+		$this->queue->release($id, $token);
+		self::assertSame($receipt, $this->queue->managementEntries($this->owner, $id, 'undo', 0)['items'][0]['reverse']);
+		self::assertNull($this->queue->managementEntries('another-user', $id, 'undo', null));
+		self::assertSame([], $this->queue->managementEntries($this->owner, $id, 'retry', null)['items']);
+		self::assertArrayNotHasKey('reverse', $this->queue->get($this->owner, $id)['entries'][0]);
+	}
+
+	public function testForgettingRunningNativeBatchKeepsItsOutcomeForReplay(): void {
+		$request = 'dav:09766a0c-13f4-4889-8468-6dee95102ad9';
+		$source = ['source' => 'files/a/in-progress'];
+		$this->batchIds[] = $id = $this->queue->enqueue($this->owner, $request, 'delete', hash('sha256', $request), [$source, $source], fullHistory: true);
+		$token = $this->queue->claim($id)['claim_token'];
+		self::assertSame(0, $this->queue->claimEntry($id, $token)['ordinal']);
+		self::assertSame(1, $this->queue->forget($this->owner, $id));
+		self::assertSame([], $this->queue->listRecent($this->owner));
+		self::assertTrue($this->queue->finishEntry($id, $token, 0, 'succeeded', null));
+		self::assertNull($this->queue->claimEntry($id, $token));
+		self::assertFalse($this->queue->release($id, $token));
+		$receipt = $this->queue->get($this->owner, $id);
+		self::assertSame('completed', $receipt['status']);
+		self::assertSame(['succeeded', 'skipped'], array_column($receipt['entries'], 'status'));
+		self::assertSame(['', ''], array_column($receipt['entries'], 'source'));
+		self::assertSame($id, $this->queue->findRequest($this->owner, $request)['id']);
+	}
+
+	public function testNativeFullHistoryRetainsNamesUntilExplicitlyCleared(): void {
+		$request = 'dav:d0248a06-a551-4245-a31a-384a053761b3';
+		$source = 'files/alice/kept';
+		$this->batchIds[] = $id = $this->queue->enqueue($this->owner, $request, 'move', hash('sha256', $request), [
+			['source' => $source], ['source' => $source . '2'],
+		], fullHistory: true);
+		$token = $this->queue->claim($id)['claim_token'];
+		foreach ([0, 1] as $ordinal) {
+			self::assertSame($ordinal, $this->queue->claimEntry($id, $token)['ordinal']);
+			self::assertTrue($this->queue->finishEntry($id, $token, $ordinal, 'succeeded', null));
+		}
+		self::assertFalse($this->queue->release($id, $token));
+		self::assertSame($id, $this->queue->listRecent($this->owner)[0]['id']);
+		$page = $this->queue->entryPage($this->owner, $id, -1, 1);
+		self::assertSame($source, $page['entries'][0]['source']);
+		self::assertSame(0, $page['nextAfter']);
+		self::assertNull($this->queue->entryPage('other', $id, -1, 1));
+		self::assertNull($this->queue->entryPage($this->owner, $id, 0, 1)['nextAfter']);
+		self::assertSame(1, $this->queue->forget($this->owner, $id));
+		self::assertSame([], $this->queue->listRecent($this->owner));
+		self::assertSame($id, $this->queue->findRequest($this->owner, $request)['id']);
+		self::assertSame(['', ''], array_column($this->queue->get($this->owner, $id)['entries'], 'source'));
+	}
+
 	public function testReservesAliasedSharedItemsAcrossOwnersAndAcceptsFreeEntries(): void {
 		$shared = ['storage' => 401, 'fileId' => 333, 'path' => 'shared/leaf.txt'];
 		$parent = ['storage' => 401, 'fileId' => 332, 'path' => 'shared'];

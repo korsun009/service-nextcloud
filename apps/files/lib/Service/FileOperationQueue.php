@@ -37,11 +37,11 @@ class FileOperationQueue {
 		return $this->one($qb);
 	}
 
-	public function enqueue(string $owner, string $requestId, string $operation, string $payloadHash, array $entries, ?array $publicContext = null, bool $compactReceipt = false): string {
+	public function enqueue(string $owner, string $requestId, string $operation, string $payloadHash, array $entries, ?array $publicContext = null, bool $compactReceipt = false, bool $fullHistory = false): string {
 		$id = bin2hex(random_bytes(16));
 		$now = $this->time->getTime();
 		try {
-			$this->transaction(function () use ($id, $owner, $requestId, $operation, $payloadHash, $entries, $now, $publicContext, $compactReceipt): void {
+			$this->transaction(function () use ($id, $owner, $requestId, $operation, $payloadHash, $entries, $now, $publicContext, $compactReceipt, $fullHistory): void {
 				// Serialise enqueue decisions across request owners, including shared mounts.
 				$lock = $this->db->getQueryBuilder()->update('files_op_admission');
 				$lock->set('id', $lock->createNamedParameter(1, IQueryBuilder::PARAM_INT))
@@ -59,7 +59,9 @@ class FileOperationQueue {
 					'created_at' => $now,
 					'updated_at' => $now,
 				];
-				if ($compactReceipt) {
+				if ($fullHistory) {
+					$batch['full_history'] = true;
+				} elseif ($compactReceipt) {
 					$batch['compact_receipt'] = true;
 				}
 				if ($publicContext !== null) {
@@ -84,7 +86,9 @@ class FileOperationQueue {
 						$hasQueued = true;
 						if ($identities !== []) {
 							$item['reservations'] = json_encode($identities, JSON_THROW_ON_ERROR);
-							array_push($occupied, ...$identities);
+							foreach ($identities as $identity) {
+								self::reserve($occupied, $identity);
+							}
 						}
 					} else {
 						$item['error'] = $error;
@@ -116,7 +120,7 @@ class FileOperationQueue {
 		return $id;
 	}
 
-	public function get(string $owner, string $id, bool $public = false): ?array {
+	public function get(string $owner, string $id, bool $public = false, bool $compact = false): ?array {
 		$qb = $this->db->getQueryBuilder();
 		$qb->select('*')->from(self::BATCHES)
 			->where($this->eq($qb, 'owner', $owner))
@@ -127,8 +131,37 @@ class FileOperationQueue {
 			return null;
 		}
 		$items = $this->db->getQueryBuilder();
+		if ($compact) {
+			$items->select('state')->addSelect($items->func()->count('*', 'item_count'))->from(self::ITEMS)
+				->where($this->eq($items, 'batch_id', $id))->groupBy('state');
+			$counts = [];
+			foreach ($this->all($items) as $row) {
+				$counts[$row['state']] = (int)$row['item_count'];
+			}
+			return $this->presentBatch($batch) + ['entries' => [], 'counts' => $counts];
+		}
 		$items->select('*')->from(self::ITEMS)->where($this->eq($items, 'batch_id', $id))->orderBy('ordinal', 'ASC');
 		return $this->presentBatch($batch) + ['entries' => array_map($this->presentEntry(...), $this->all($items))];
+	}
+
+	public function entryPage(string $owner, string $id, int $after, int $limit): ?array {
+		$query = $this->db->getQueryBuilder();
+		$query->select('id')->from(self::BATCHES)
+			->where($this->eq($query, 'id', $id))->andWhere($this->eq($query, 'owner', $owner))
+			->andWhere($this->publicScope($query, false));
+		if ($this->one($query) === null) {
+			return null;
+		}
+		$items = $this->db->getQueryBuilder();
+		$items->select('*')->from(self::ITEMS)->where($this->eq($items, 'batch_id', $id))
+			->andWhere($items->expr()->gt('ordinal', $items->createNamedParameter($after, IQueryBuilder::PARAM_INT)))
+			->orderBy('ordinal', 'ASC')->setMaxResults($limit + 1);
+		$rows = $this->all($items);
+		$more = count($rows) > $limit;
+		if ($more) {
+			array_pop($rows);
+		}
+		return ['entries' => array_map($this->presentEntry(...), $rows), 'nextAfter' => $more ? (int)end($rows)['ordinal'] : null];
 	}
 
 	public function listRecent(string $owner): array {
@@ -142,11 +175,14 @@ class FileOperationQueue {
 			->where($this->eq($recent, 'owner', $owner))
 			->andWhere($this->publicScope($recent, false))
 			->orderBy('created_at', 'DESC')->addOrderBy('id', 'DESC')
-			->andWhere($recent->expr()->notLike('request_id', $recent->createNamedParameter('dav:%')))
+			->andWhere($recent->expr()->orX(
+				$recent->expr()->notLike('request_id', $recent->createNamedParameter('dav:%')),
+				$recent->expr()->eq('full_history', $recent->createNamedParameter(true, IQueryBuilder::PARAM_BOOL)),
+			))
 			->andWhere($recent->expr()->eq('compact_receipt', $recent->createNamedParameter(false, IQueryBuilder::PARAM_BOOL)))
 			->andWhere($recent->expr()->gt('completed_at', $recent->createNamedParameter($this->time->getTime() - self::HISTORY_SECONDS, IQueryBuilder::PARAM_INT)))
 			->setMaxResults(50);
-		$qb->andWhere($qb->expr()->isNull('completed_at'));
+		$qb->andWhere($qb->expr()->isNull('completed_at'))->andWhere($qb->expr()->neq('state', $qb->createNamedParameter('stopping')));
 		// Query active batches first so a completion between the two queries cannot disappear.
 		$batches = array_column(array_map($this->presentBatch(...), [...$this->all($qb), ...$this->all($recent)]), null, 'id');
 		foreach (array_chunk(array_keys($batches), 250) as $ids) {
@@ -199,20 +235,139 @@ class FileOperationQueue {
 			->andWhere($qb->expr()->isNotNull('reservations'));
 		$occupied = [];
 		foreach ($this->all($qb) as $entry) {
-			array_push($occupied, ...json_decode($entry['reservations'], true, flags: JSON_THROW_ON_ERROR));
+			foreach (json_decode($entry['reservations'], true, flags: JSON_THROW_ON_ERROR) as $identity) {
+				self::reserve($occupied, $identity);
+			}
 		}
 		return $occupied;
 	}
 
+	private static function ancestors(string $path): iterable {
+		while ($path !== '') {
+			$end = strrpos($path, '/');
+			$path = $end === false ? '' : substr($path, 0, $end);
+			yield $path;
+		}
+	}
+
+	private static function reserve(array &$occupied, array $identity): void {
+		$scope = &$occupied[$identity['storage']];
+		$path = $identity['path'];
+		$scope['paths'][$path] = true;
+		if ($identity['fileId'] !== null) {
+			$scope['ids'][$identity['fileId']] = true;
+		}
+		foreach (self::ancestors($path) as $ancestor) {
+			$scope['parents'][$ancestor] = true;
+		}
+	}
+
 	private static function hasOverlap(array $identities, array $occupied): bool {
 		foreach ($identities as $identity) {
-			foreach ($occupied as $existing) {
-				if (FileOperationIdentity::overlaps($identity, $existing)) {
+			$scope = $occupied[$identity['storage']] ?? [];
+			$path = $identity['path'];
+			if (isset($scope['paths'][$path]) || isset($scope['parents'][$path])
+				|| ($identity['fileId'] !== null && isset($scope['ids'][$identity['fileId']]))) {
+				return true;
+			}
+			foreach (self::ancestors($path) as $ancestor) {
+				if (isset($scope['paths'][$ancestor])) {
 					return true;
 				}
 			}
 		}
 		return false;
+	}
+
+	/** Stop queued work, retaining a running item's reservation until its current mutation returns. */
+	public function forget(string $owner, ?string $id): int {
+		$list = $this->db->getQueryBuilder();
+		$list->select('id')->from(self::BATCHES)->where($this->eq($list, 'owner', $owner))
+			->andWhere($this->publicScope($list, false));
+		if ($id !== null) {
+			$list->andWhere($this->eq($list, 'id', $id));
+		} else {
+			$list->andWhere($list->expr()->orX(
+				$list->expr()->in('state', $list->createNamedParameter(['queued', 'running'], IQueryBuilder::PARAM_STR_ARRAY)),
+				$list->expr()->andX(
+					$this->eq($list, 'state', 'completed'),
+					$list->expr()->eq('compact_receipt', $list->createNamedParameter(false, IQueryBuilder::PARAM_BOOL)),
+					$list->expr()->orX(
+						$list->expr()->notLike('request_id', $list->createNamedParameter('dav:%')),
+						$list->expr()->eq('full_history', $list->createNamedParameter(true, IQueryBuilder::PARAM_BOOL)),
+					),
+				),
+			));
+		}
+		$removed = 0;
+		foreach ($this->all($list) as $candidate) {
+			$removed += $this->transaction(function () use ($candidate, $owner): int {
+				$id = $candidate['id'];
+				$lock = $this->db->getQueryBuilder()->update(self::BATCHES);
+				$lock->set('id', $lock->createNamedParameter($id))->where($this->eq($lock, 'id', $id))
+					->andWhere($this->eq($lock, 'owner', $owner))->executeStatement();
+				$row = $this->db->getQueryBuilder();
+				$row->select('*')->from(self::BATCHES)->where($this->eq($row, 'id', $id))
+					->andWhere($this->eq($row, 'owner', $owner))->andWhere($this->publicScope($row, false));
+				$batch = $this->one($row);
+				if ($batch === null) {
+					return 0;
+				}
+				$native = $batch['full_history'] || $batch['compact_receipt'] || str_starts_with($batch['request_id'], 'dav:');
+				if (!$native && !in_array($batch['state'], ['running', 'stopping'], true)) {
+					$this->deleteBatches([$id]);
+					return 1;
+				}
+				if ($native) {
+					$hide = $this->db->getQueryBuilder()->update(self::BATCHES);
+					$hide->set('compact_receipt', $hide->createNamedParameter(true, IQueryBuilder::PARAM_BOOL))
+						->set('full_history', $hide->createNamedParameter(false, IQueryBuilder::PARAM_BOOL))
+						->where($this->eq($hide, 'id', $id))->executeStatement();
+					if ($batch['state'] === 'completed') {
+						$this->compactClientResult($id);
+						return 1;
+					}
+				}
+				$now = $this->time->getTime();
+				$cancel = $this->db->getQueryBuilder()->update(self::ITEMS);
+				$cancel->set('state', $cancel->createNamedParameter('skipped'))
+					->set('error', $cancel->createNamedParameter('operation_cancelled'))
+					->set('completed_at', $cancel->createNamedParameter($now, IQueryBuilder::PARAM_INT))
+					->where($this->eq($cancel, 'batch_id', $id))->andWhere($this->eq($cancel, 'state', 'queued'))->executeStatement();
+				if (!$native || $batch['state'] === 'running') {
+					$stop = $this->db->getQueryBuilder()->update(self::BATCHES);
+					$stop->set('state', $stop->createNamedParameter('stopping'))->where($this->eq($stop, 'id', $id))->executeStatement();
+				} elseif ($batch['state'] === 'queued') {
+					$done = $this->db->getQueryBuilder()->update(self::BATCHES);
+					$done->set('state', $done->createNamedParameter('completed'))
+						->set('completed_at', $done->createNamedParameter($now, IQueryBuilder::PARAM_INT))
+						->where($this->eq($done, 'id', $id))->executeStatement();
+					$this->compactClientResult($id);
+				}
+				return 1;
+			});
+		}
+		return $removed;
+	}
+
+	/** Read trusted input and inverse receipts only after checking ownership. */
+	public function managementEntries(string $owner, string $id, string $action, ?int $ordinal): ?array {
+		$query = $this->db->getQueryBuilder();
+		$query->select('*')->from(self::BATCHES)->where($this->eq($query, 'id', $id))
+			->andWhere($this->eq($query, 'owner', $owner))->andWhere($this->publicScope($query, false));
+		$batch = $this->one($query);
+		if ($batch === null) {
+			return null;
+		}
+		$items = $this->db->getQueryBuilder();
+		$items->select('state', 'payload')->from(self::ITEMS)->where($this->eq($items, 'batch_id', $id))
+			->andWhere($items->expr()->in('state', $items->createNamedParameter($action === 'retry'
+				? ['failed', 'conflict', 'skipped'] : ['succeeded'], IQueryBuilder::PARAM_STR_ARRAY)))
+			->orderBy('ordinal', $action === 'retry' ? 'ASC' : 'DESC');
+		if ($ordinal !== null) {
+			$items->andWhere($this->eq($items, 'ordinal', $ordinal));
+		}
+		return $this->presentBatch($batch) + ['items' => array_map(static fn ($row) => json_decode($row['payload'], true, flags: JSON_THROW_ON_ERROR), $this->all($items))];
 	}
 
 	public function deleteForUser(string $owner): void {
@@ -288,12 +443,12 @@ class FileOperationQueue {
 		});
 	}
 
-	public function finishEntry(string $id, string $token, int $ordinal, string $status, ?string $error): bool {
-		return $this->transaction(function () use ($id, $token, $ordinal, $status, $error): bool {
+	public function finishEntry(string $id, string $token, int $ordinal, string $status, ?string $error, ?array $payload = null): bool {
+		return $this->transaction(function () use ($id, $token, $ordinal, $status, $error, $payload): bool {
 			$now = $this->time->getTime();
-			$touch = $this->batchUpdate($id, $token);
+			$touch = $this->batchUpdate($id, $token, true);
 			$touch->set('updated_at', $touch->createNamedParameter($now, IQueryBuilder::PARAM_INT))->executeStatement();
-			if (!$this->isClaimed($id, $token)) {
+			if (!$this->isClaimed($id, $token, true)) {
 				return false;
 			}
 			$qb = $this->db->getQueryBuilder();
@@ -304,6 +459,9 @@ class FileOperationQueue {
 				->where($this->eq($qb, 'batch_id', $id))
 				->andWhere($this->eq($qb, 'ordinal', $ordinal))
 				->andWhere($this->eq($qb, 'state', 'running'));
+			if ($payload !== null) {
+				$qb->set('payload', $qb->createNamedParameter(json_encode($payload, JSON_THROW_ON_ERROR)));
+			}
 			return $qb->executeStatement() === 1;
 		});
 	}
@@ -311,7 +469,26 @@ class FileOperationQueue {
 	public function release(string $id, string $token): bool {
 		return $this->transaction(function () use ($id, $token): bool {
 			$qb = $this->db->getQueryBuilder();
-			$qb->select('state')->from(self::ITEMS)->where($this->eq($qb, 'batch_id', $id))
+			$lock = $this->db->getQueryBuilder()->update(self::BATCHES);
+			$lock->set('id', $lock->createNamedParameter($id))->where($this->eq($lock, 'id', $id))
+				->andWhere($this->eq($lock, 'claim_token', $token))->executeStatement();
+			$stop = $this->db->getQueryBuilder();
+			$stop->select('id', 'compact_receipt')->from(self::BATCHES)->where($this->eq($stop, 'id', $id))
+				->andWhere($this->eq($stop, 'claim_token', $token))->andWhere($this->eq($stop, 'state', 'stopping'));
+			if (($stopped = $this->one($stop)) !== null) {
+				if ($stopped['compact_receipt']) {
+					$done = $this->db->getQueryBuilder()->update(self::BATCHES);
+					$done->set('state', $done->createNamedParameter('completed'))
+						->set('completed_at', $done->createNamedParameter($this->time->getTime(), IQueryBuilder::PARAM_INT))
+						->set('claim_token', $done->createNamedParameter(null))
+						->where($this->eq($done, 'id', $id))->executeStatement();
+					$this->compactClientResult($id);
+				} else {
+					$this->deleteBatches([$id]);
+				}
+				return false;
+			}
+			$qb->selectDistinct('state')->from(self::ITEMS)->where($this->eq($qb, 'batch_id', $id))
 				->andWhere($qb->expr()->in('state', $qb->createNamedParameter(['queued', 'running'], IQueryBuilder::PARAM_STR_ARRAY)));
 			$states = array_column($this->all($qb), 'state');
 			if (in_array('running', $states, true)) {
@@ -338,6 +515,7 @@ class FileOperationQueue {
 		$select = $this->db->getQueryBuilder();
 		$select->select('id')->from(self::BATCHES)->where($this->eq($select, 'id', $id))
 			->andWhere($select->expr()->isNull('public_context'))
+			->andWhere($select->expr()->eq('full_history', $select->createNamedParameter(false, IQueryBuilder::PARAM_BOOL)))
 			->andWhere($select->expr()->orX(
 				$select->expr()->like('request_id', $select->createNamedParameter('dav:%')),
 				$select->expr()->eq('compact_receipt', $select->createNamedParameter(true, IQueryBuilder::PARAM_BOOL)),
@@ -356,12 +534,12 @@ class FileOperationQueue {
 		// The native job runner does not reclaim its reservations for 12 hours.
 		$stale = $now - 43200;
 		$qb = $this->db->getQueryBuilder();
-		$qb->select('id', 'claim_token')->from(self::BATCHES)->where($this->eq($qb, 'state', 'running'))
+		$qb->select('id', 'claim_token')->from(self::BATCHES)->where($qb->expr()->in('state', $qb->createNamedParameter(['running', 'stopping'], IQueryBuilder::PARAM_STR_ARRAY)))
 			->andWhere($qb->expr()->lt('updated_at', $qb->createNamedParameter($stale, IQueryBuilder::PARAM_INT)))
 			->setMaxResults(20);
 		foreach ($this->all($qb) as $batch) {
 			$this->transaction(function () use ($batch, $stale, $now): void {
-				$update = $this->batchUpdate($batch['id'], $batch['claim_token']);
+				$update = $this->batchUpdate($batch['id'], $batch['claim_token'], true);
 				$update->set('updated_at', $update->createNamedParameter($now, IQueryBuilder::PARAM_INT))
 					->andWhere($update->expr()->lt('updated_at', $update->createNamedParameter($stale, IQueryBuilder::PARAM_INT)));
 				if ($update->executeStatement() !== 1) {
@@ -401,18 +579,18 @@ class FileOperationQueue {
 		});
 	}
 
-	private function batchUpdate(string $id, string $token): IQueryBuilder {
+	private function batchUpdate(string $id, string $token, bool $includeStopping = false): IQueryBuilder {
 		$qb = $this->db->getQueryBuilder();
 		return $qb->update(self::BATCHES)->where($this->eq($qb, 'id', $id))
 			->andWhere($this->eq($qb, 'claim_token', $token))
-			->andWhere($this->eq($qb, 'state', 'running'));
+			->andWhere($qb->expr()->in('state', $qb->createNamedParameter($includeStopping ? ['running', 'stopping'] : ['running'], IQueryBuilder::PARAM_STR_ARRAY)));
 	}
 
-	private function isClaimed(string $id, string $token): bool {
+	private function isClaimed(string $id, string $token, bool $includeStopping = false): bool {
 		$qb = $this->db->getQueryBuilder();
 		$qb->select('id')->from(self::BATCHES)->where($this->eq($qb, 'id', $id))
 			->andWhere($this->eq($qb, 'claim_token', $token))
-			->andWhere($this->eq($qb, 'state', 'running'));
+			->andWhere($qb->expr()->in('state', $qb->createNamedParameter($includeStopping ? ['running', 'stopping'] : ['running'], IQueryBuilder::PARAM_STR_ARRAY)));
 		return $this->one($qb) !== null;
 	}
 
@@ -420,6 +598,7 @@ class FileOperationQueue {
 		return [
 			'id' => $batch['id'],
 			'operation' => $batch['operation'],
+			'action' => str_starts_with($batch['request_id'], 'act:') ? explode(':', $batch['request_id'])[1] : null,
 			'emptyTrash' => $batch['payload_hash'] === hash('sha256', 'empty-trash'),
 			'mode' => 'server',
 			'status' => $batch['state'],

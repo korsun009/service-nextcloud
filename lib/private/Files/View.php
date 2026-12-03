@@ -77,6 +77,9 @@ class View {
 	/** @var (\Closure(string, mixed): void)|null */
 	private static ?\Closure $deleteResultGuard = null;
 
+	/** @var null|\Closure(string, IStorage, string): void */
+	private static ?\Closure $published = null;
+
 	private string $fakeRoot = '';
 	private ILockingProvider $lockingProvider;
 	private bool $lockingEnabled;
@@ -94,7 +97,9 @@ class View {
 	 * @param \Closure(): T $operation
 	 * @return T
 	 */
-	public static function withMutationGuard(\Closure $guard, \Closure $operation, ?\Closure $deleteResultGuard = null): mixed {
+	public static function withMutationGuard(\Closure $guard, \Closure $operation, ?\Closure $deleteResultGuard = null, ?\Closure $published = null): mixed {
+		$previousPublished = self::$published;
+		self::$published = $published;
 		$previousGuard = self::$mutationGuard;
 		$previousDeleteResultGuard = self::$deleteResultGuard;
 		self::$mutationGuard = $guard;
@@ -102,6 +107,7 @@ class View {
 		try {
 			return $operation();
 		} finally {
+			self::$published = $previousPublished;
 			self::$mutationGuard = $previousGuard;
 			self::$deleteResultGuard = $previousDeleteResultGuard;
 		}
@@ -873,6 +879,9 @@ class View {
 						} elseif ($result) {
 							if ($internalPath1 !== '') { // don't do a cache update for moved mounts
 								$this->renameUpdate($storage1, $storage2, $internalPath1, $internalPath2);
+								if (self::$published !== null) {
+									(self::$published)($absolutePath2, $storage2, $internalPath2);
+								}
 							}
 						}
 					} catch (\Exception $e) {
@@ -1037,6 +1046,9 @@ class View {
 
 					if ($result) {
 						$this->copyUpdate($storage1, $storage2, $internalPath1, $internalPath2);
+						if (self::$published !== null) {
+							(self::$published)($absolutePath2, $storage2, $internalPath2);
+						}
 					}
 
 					$this->changeLock($target, ILockingProvider::LOCK_SHARED);

@@ -101,6 +101,8 @@ return array(
     'OCA\\Files\\Migration\\Version30000Date20261129202000' => $baseDir . '/../lib/Migration/Version30000Date20261129202000.php',
     'OCA\\Files\\Migration\\Version30003Date20261130043000' => $baseDir . '/../lib/Migration/Version30003Date20261130043000.php',
     'OCA\\Files\\Migration\\Version30005Date20261203000100' => $baseDir . '/../lib/Migration/Version30005Date20261203000100.php',
+    'OCA\\Files\\Migration\\Version30006Date20261203050000' => $baseDir . '/../lib/Migration/Version30006Date20261203050000.php',
+    'OCA\\Files\\Migration\\Version30006Date20261203050100' => $baseDir . '/../lib/Migration/Version30006Date20261203050100.php',
     'OCA\\Files\\Notification\\Notifier' => $baseDir . '/../lib/Notification/Notifier.php',
     'OCA\\Files\\PublicCapabilities' => $baseDir . '/../lib/PublicCapabilities.php',
     'OCA\\Files\\ResponseDefinitions' => $baseDir . '/../lib/ResponseDefinitions.php',

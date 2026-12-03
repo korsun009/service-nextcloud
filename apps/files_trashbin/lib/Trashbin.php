@@ -447,6 +447,9 @@ class Trashbin implements IEventListener {
 				Util::emitHook('\OCA\Files_Trashbin\Trashbin', 'post_moveToTrash', ['filePath' => Filesystem::normalizePath($file_path),
 					'trashPath' => Filesystem::normalizePath(static::getTrashFilename($filename, $timestamp))]);
 
+				if (self::$deletionObserver !== null && $user === $owner) {
+					(self::$deletionObserver)($owner, $file_path, $filename, $timestamp, $trashStorage, $trashInternalPath);
+				}
 				self::retainVersions($filename, $owner, $ownerPath, $timestamp);
 
 				// if owner !== user we need to also add a copy to the users trash
@@ -467,6 +470,19 @@ class Trashbin implements IEventListener {
 
 		return $moveSuccessful;
 	}
+
+	/** Scope a receipt to this synchronous deletion, while the trash entry is locked. */
+	public static function observeDeletion(\Closure $observer, \Closure $delete): mixed {
+		$previous = self::$deletionObserver;
+		self::$deletionObserver = $observer;
+		try {
+			return $delete();
+		} finally {
+			self::$deletionObserver = $previous;
+		}
+	}
+
+	private static ?\Closure $deletionObserver = null;
 
 	private static function getConfiguredTrashbinSize(string $user): int|float {
 		$userConfig = Server::get(IUserConfig::class);
