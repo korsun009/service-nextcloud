@@ -10,6 +10,8 @@ import { mount } from '@vue/test-utils'
 import { expect, test, vi } from 'vitest'
 import { uploadFixture, uploaderFixture } from '../store/uploadTestFixtures.ts'
 import { startUploadPreparation } from '../store/uploadOperations.ts'
+import { pinia } from '../store/index.ts'
+import { useUserConfigStore } from '../store/userconfig.ts'
 import FileUploadOperations from './FileUploadOperations.vue'
 
 vi.mock(import('@nextcloud/auth'), async (original) => ({ ...await original(), getCurrentUser: vi.fn(() => null) }))
@@ -173,5 +175,41 @@ test('cancels a separate preparation while another upload is assembling', async 
 	} finally {
 		preparation.finish()
 		wrapper.unmount()
+	}
+})
+
+test.each([false, true])('opens Active on start and keeps the panel only after interaction (%s)', async (interact) => {
+	const config = useUserConfigStore(pinia)
+	const previous = config.userConfig.operation_auto_open
+	config.userConfig.operation_auto_open = true
+	const { wrapper } = mountOperations()
+	const id = 'auto-open-' + interact
+	const createdAt = Date.now()
+	const emit = (status: string) => window.dispatchEvent(new CustomEvent('files:trash-cleanup', { detail: { id, createdAt, status } }))
+	try {
+		const panel = wrapper.get('aside')
+		expect(panel.isVisible()).toBe(false)
+		emit('running')
+		await wrapper.vm.$nextTick()
+		expect(panel.isVisible()).toBe(true)
+		expect(panel.get('button[aria-pressed=true]').text()).toBe('Active')
+		expect(wrapper.get('.file-activity__badge').text()).toBe('1')
+		if (interact) {
+			const all = panel.get('.file-activity__filters button')
+			await all.trigger('pointerdown')
+			await all.trigger('click')
+		}
+		emit('succeeded')
+		await wrapper.vm.$nextTick()
+		expect(panel.isVisible()).toBe(interact)
+		expect(wrapper.find('.file-activity__badge').exists()).toBe(false)
+		if (interact) {
+			expect(panel.get('button[aria-pressed=true]').text()).toBe('All')
+			expect(panel.text()).toContain('Completed')
+		}
+	} finally {
+		emit('accepted')
+		wrapper.unmount()
+		config.userConfig.operation_auto_open = previous
 	}
 })
