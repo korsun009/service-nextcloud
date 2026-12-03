@@ -134,14 +134,6 @@ class FileOperationExecutor {
 				$entry['reservations'] = [FileOperationIdentity::forTrash(rawurldecode($entry['source']))];
 				if ($operation === 'restore') {
 					$target = $this->identity->forDestination($this->rootFolder->getUserFolder($uid), $this->relativeFilePath($entry['destination']));
-					if ($target === null) {
-						$entry['admissionError'] = 'operation_path_unavailable';
-					} else {
-						$entry['reservations'][] = $target;
-					}
-				}
-				if ($operation === 'restore') {
-					$target = $this->identity->forDestination($this->rootFolder->getUserFolder($uid), $this->relativeFilePath($entry['destination']));
 					if ($target === null || $target['fileId'] !== null) {
 						$entry['admissionError'] = 'destination_unavailable';
 					} else {
