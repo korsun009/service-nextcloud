@@ -17,10 +17,24 @@ class OperationDisplaySettings {
 	public const PERSONAL_KEY = 'operations_beta';
 	public const DEFAULT_KEY = 'operations_beta_default';
 
+	public const BEHAVIOUR = ['operation_auto_open' => false, 'show_dialog_deletion' => true];
+
 	public function __construct(
 		private IAppConfig $appConfig,
 		private IUserConfig $userConfig,
 	) {
+	}
+
+	public function getBehaviourDefault(string $key): bool {
+		return $this->appConfig->getValueBool(Application::APP_ID, $key . '_default', self::BEHAVIOUR[$key]);
+	}
+
+	public function setBehaviourDefault(string $key, bool $enabled): void {
+		$this->appConfig->setValueBool(Application::APP_ID, $key . '_default', $enabled);
+	}
+
+	public function resetBehaviour(string $key): void {
+		$this->userConfig->deleteKey(Application::APP_ID, $key);
 	}
 
 	public function getDefault(): bool {

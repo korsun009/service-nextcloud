@@ -13,6 +13,7 @@ import { loadState } from '@nextcloud/initial-state'
 import { t } from '@nextcloud/l10n'
 import { generateOcsUrl } from '@nextcloud/router'
 import { ref } from 'vue'
+import NcFormBoxSwitch from '@nextcloud/vue/components/NcFormBoxSwitch'
 import NcButton from '@nextcloud/vue/components/NcButton'
 import NcDialog from '@nextcloud/vue/components/NcDialog'
 import NcRadioGroup from '@nextcloud/vue/components/NcRadioGroup'
@@ -20,6 +21,34 @@ import NcRadioGroupButton from '@nextcloud/vue/components/NcRadioGroupButton'
 import NcSettingsSection from '@nextcloud/vue/components/NcSettingsSection'
 
 const operationDisplayUrl = 'apps/files/api/v1/operation-display'
+const behaviours = ref([
+	{ key: 'operation_auto_open', label: t('files', 'Open active operations automatically'), value: loadState('files', 'operation_auto_open_default', false), available: true },
+	{ key: 'show_dialog_deletion', label: t('files', 'Warn before deleting a file'), value: loadState('files', 'show_dialog_deletion_default', true), available: loadState('files', 'trash_available', false) },
+])
+const resetKey = ref('')
+async function saveBehaviour(setting: typeof behaviours.value[number], enabled: boolean) {
+	busy.value = true
+	try {
+		await axios.put(generateOcsUrl(operationDisplayUrl + '/behaviour/' + setting.key), { enabled })
+		setting.value = enabled
+	} catch {
+		showError(t('files', 'Could not save setting'))
+	} finally {
+		busy.value = false
+	}
+}
+async function resetBehaviour() {
+	const key = resetKey.value
+	resetKey.value = ''
+	busy.value = true
+	try {
+		await axios.post(generateOcsUrl(operationDisplayUrl + '/behaviour/' + key + '/apply-default'))
+	} catch {
+		showError(t('files', 'Could not save setting'))
+	} finally {
+		busy.value = false
+	}
+}
 const beta = ref(loadState('files', 'defaultOperationsBeta', false))
 const busy = ref(false)
 const confirmApply = ref(false)
@@ -107,6 +136,18 @@ async function applyDefault() {
 			size="small"
 			@update:open="confirmApply = $event">
 			<p>{{ t('files', 'Personal choices for the operation display will be cleared. Everyone can choose a display again in their Files settings.') }}</p>
+		</NcDialog>
+		<div v-for="setting in behaviours" :key="setting.key">
+			<NcFormBoxSwitch :label="setting.label" :model-value="setting.value || !setting.available"
+				:disabled="busy || !setting.available" @update:modelValue="saveBehaviour(setting, $event)" />
+			<NcButton :disabled="busy || !setting.available" @click="resetKey = setting.key">
+				{{ t('files', 'Apply to all users') }}
+			</NcButton>
+		</div>
+		<NcDialog v-if="resetKey" :open="true" :name="t('files', 'Apply to all users')"
+			:buttons="[{ label: t('files', 'Cancel'), callback: () => { resetKey = '' } }, { label: t('files', 'Apply to all users'), variant: 'error', callback: resetBehaviour }]"
+			@update:open="resetKey = ''">
+			{{ t('files', 'Reset the personal choices for this setting?') }}
 		</NcDialog>
 	</NcSettingsSection>
 </template>

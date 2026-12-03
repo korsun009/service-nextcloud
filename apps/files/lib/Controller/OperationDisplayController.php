@@ -38,4 +38,26 @@ class OperationDisplayController extends OCSController {
 		$this->operationDisplaySettings->applyDefaultToEveryone();
 		return new DataResponse(['enabled' => $this->operationDisplaySettings->getDefault()]);
 	}
+
+	#[OpenAPI(scope: OpenAPI::SCOPE_IGNORE)]
+	#[Route(type: Route::TYPE_API, verb: 'PUT', url: '/api/v1/operation-display/behaviour/{key}')]
+	public function setBehaviour(string $key, bool $enabled): DataResponse {
+		if (!array_key_exists($key, OperationDisplaySettings::BEHAVIOUR)
+			|| ($key === 'show_dialog_deletion' && !\OCP\Server::get(\OCP\App\IAppManager::class)->isEnabledForAnyone('files_trashbin'))) {
+			return new DataResponse([], 400);
+		}
+		$this->operationDisplaySettings->setBehaviourDefault($key, $enabled);
+		return new DataResponse(['enabled' => $enabled]);
+	}
+
+	#[OpenAPI(scope: OpenAPI::SCOPE_IGNORE)]
+	#[Route(type: Route::TYPE_API, verb: 'POST', url: '/api/v1/operation-display/behaviour/{key}/apply-default')]
+	public function applyBehaviour(string $key): DataResponse {
+		if (!array_key_exists($key, OperationDisplaySettings::BEHAVIOUR)
+			|| ($key === 'show_dialog_deletion' && !\OCP\Server::get(\OCP\App\IAppManager::class)->isEnabledForAnyone('files_trashbin'))) {
+			return new DataResponse([], 400);
+		}
+		$this->operationDisplaySettings->resetBehaviour($key);
+		return new DataResponse(['enabled' => $this->operationDisplaySettings->getBehaviourDefault($key)]);
+	}
 }

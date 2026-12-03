@@ -60,7 +60,7 @@ class FileOperationTrashController extends OCSController {
 	#[OpenAPI(scope: OpenAPI::SCOPE_IGNORE)]
 	#[Route(type: Route::TYPE_API, verb: 'POST', url: '/api/v1/operation-batches/empty-trash')]
 	#[UserRateLimit(limit: 15, period: 60)]
-	public function emptyTrash(string $requestId): DataResponse {
+	public function emptyTrash(string $requestId, bool $compact = false): DataResponse {
 		$user = $this->session->getUser();
 		if ($user === null) {
 			return new DataResponse(['code' => 'authentication_required'], Http::STATUS_UNAUTHORIZED);
@@ -68,7 +68,7 @@ class FileOperationTrashController extends OCSController {
 		if (!$user->isEnabled() || !$this->lockdown->canAccessFilesystem()) {
 			return new DataResponse(['code' => 'operation_forbidden'], Http::STATUS_FORBIDDEN);
 		}
-		if (str_starts_with($requestId, 'dav:') || preg_match('/\A[a-zA-Z0-9_.:-]{1,64}\z/', $requestId) !== 1) {
+		if (str_starts_with($requestId, 'dav:') || str_starts_with($requestId, 'act:') || preg_match('/\A[a-zA-Z0-9_.:-]{1,64}\z/', $requestId) !== 1) {
 			return new DataResponse(['code' => 'invalid_operation_batch'], Http::STATUS_BAD_REQUEST);
 		}
 
@@ -77,7 +77,7 @@ class FileOperationTrashController extends OCSController {
 		$existing = $this->queue->findRequest($owner, $requestId);
 		if ($existing !== null) {
 			return hash_equals($existing['payload_hash'], $hash)
-				? $this->accepted($owner, $existing['id'])
+				? $this->accepted($owner, $existing['id'], $compact)
 				: new DataResponse(['code' => 'request_id_conflict'], Http::STATUS_CONFLICT);
 		}
 		if (!$this->settings->isServerMode()) {
@@ -117,7 +117,7 @@ class FileOperationTrashController extends OCSController {
 		}
 
 		try {
-			$id = $this->queue->enqueue($owner, $requestId, 'delete', $hash, $entries, compactReceipt: FileOperationClientProtocol::requestsCompactReceipt($this->request));
+			$id = $this->queue->enqueue($owner, $requestId, 'delete', $hash, $entries, compactReceipt: FileOperationClientProtocol::requestsCompactReceipt($this->request), fullHistory: FileOperationClientProtocol::requestsFullHistory($this->request));
 		} catch (DomainException) {
 			return new DataResponse(['code' => 'request_id_conflict'], Http::STATUS_CONFLICT);
 		}
@@ -126,11 +126,11 @@ class FileOperationTrashController extends OCSController {
 		} catch (Throwable $error) {
 			$this->logger->error('Could not notify the file-operation worker', ['batchId' => $id, 'exception' => $error]);
 		}
-		return $this->accepted($owner, $id);
+		return $this->accepted($owner, $id, $compact);
 	}
 
-	private function accepted(string $owner, string $id): DataResponse {
-		$batch = $this->queue->get($owner, $id);
+	private function accepted(string $owner, string $id, bool $compact): DataResponse {
+		$batch = $this->queue->get($owner, $id, compact: $compact);
 		return $batch === null
 			? new DataResponse(['code' => 'accepted_batch_unavailable', 'id' => $id], Http::STATUS_SERVICE_UNAVAILABLE)
 			: new DataResponse($batch, Http::STATUS_ACCEPTED);
