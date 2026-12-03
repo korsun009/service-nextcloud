@@ -12,6 +12,8 @@ import FileActivityRow from './FileActivityRow.vue'
 const folder: ActivityCard = {
 	id: 'one',
 	name: 'album',
+	icon: 'M0 0',
+	reversible: true,
 	label: 'Upload',
 	active: false,
 	createdAt: 0,

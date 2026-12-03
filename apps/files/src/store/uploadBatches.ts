@@ -3,6 +3,9 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
+import type { UploadRetrySource } from './uploadOperations.ts'
+import type { SessionCommand } from '../services/fileOperationBatches.ts'
+
 import { computed, ref, shallowRef, triggerRef } from 'vue'
 
 export type UploadBatchStatus = 'queued' | 'uploading' | 'assembling' | 'retrying' | 'finished' | 'failed' | 'cancelled' | 'blocked' | 'skipped'
@@ -77,6 +80,17 @@ function observeBatches(eta: EventTarget) {
 		const { batchId, path } = (event as CustomEvent<{ batchId: string, path: string }>).detail
 		byId.get(batchId)?.remove(path)
 	})
+	eta.addEventListener('upload-operation-receipt', (event) => {
+		const { batchId, path, undo, retryUpload } = (event as CustomEvent<{ batchId: string, path: string, undo?: SessionCommand, retryUpload?: UploadRetrySource }>).detail
+		const batch = byId.get(batchId)
+		if (undo) {
+			batch?.undo.set(path, undo)
+		}
+		if (retryUpload) {
+			batch?.retryUploads.set(path, retryUpload)
+		}
+	})
+
 	eta.addEventListener('upload-batch-complete', (event) => {
 		const { batchId } = (event as CustomEvent<{ batchId: string }>).detail
 		const batch = byId.get(batchId)
@@ -106,6 +120,8 @@ function createBatch(id: string, destination?: string) {
 	return {
 		id,
 		createdAt: Date.now(),
+		undo: new Map<string, SessionCommand>(),
+		retryUploads: new Map<string, UploadRetrySource>(),
 		destination,
 		completed: ref(false),
 		entries: computed(() => Array.from(records.value.values())),

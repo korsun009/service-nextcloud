@@ -13,6 +13,7 @@ import { basename, extname } from '@nextcloud/paths'
 import { spawnDialog } from '@nextcloud/vue/functions/dialog'
 import { defineStore } from 'pinia'
 import { defineAsyncComponent, ref } from 'vue'
+import { strongEtag } from '../utils/strongEtag.ts'
 import { runFileOperationBatch } from '../services/fileOperationBatches.ts'
 import { fetchNode } from '../services/WebdavClient.ts'
 import { logger } from '../utils/logger.ts'
@@ -101,6 +102,7 @@ export const useRenamingStore = defineStore('renaming', () => {
 				source: oldEncodedSource,
 				destination,
 				fileId: node.fileid,
+				sourceEtag: strongEtag(node),
 				overwrite: false,
 			}], async () => axios({
 				method: 'MOVE',

@@ -337,6 +337,24 @@ class FileTest extends TestCase {
 		$this->assertNotEmpty($this->doPut('/foo.txt'));
 	}
 
+	public function testCreateOnlyRefusesToReplaceExistingFile(): void {
+		$view = Filesystem::getView();
+		$view->file_put_contents('/existing.txt', 'original');
+		$request = new Request([
+			'method' => 'PUT',
+			'server' => ['HTTP_X_NC_CREATE_ONLY' => '1'],
+		], $this->requestId, $this->config, null);
+
+		try {
+			$this->doPut('/existing.txt', request: $request);
+			$this->fail('A create-only PUT must not replace the target');
+		} catch (\Sabre\DAV\Exception\PreconditionFailed) {
+			$this->assertSame('original', $view->file_get_contents('/existing.txt'));
+		} finally {
+			$view->unlockFile('/existing.txt', ILockingProvider::LOCK_SHARED);
+		}
+	}
+
 	public static function legalMtimeProvider(): array {
 		return [
 			'string' => [

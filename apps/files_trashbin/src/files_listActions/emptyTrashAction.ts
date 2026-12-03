@@ -64,7 +64,9 @@ export const emptyTrashAction: IFileListAction = {
 			return null
 		}
 		const result = await emptyTrash()
-		if (result.type === 'native-empty') {
+		if (result.type === 'refresh-trash') {
+			window.dispatchEvent(new CustomEvent('files:operation-refresh', { detail: 'trashbin' }))
+		} else if (result.type === 'native-empty') {
 			contents.forEach((node) => emit('files:node:deleted', node))
 		} else if (result.type === 'server-items') {
 			const davRoot = new URL(defaultRemoteURL + '/', window.location.href)

@@ -6,9 +6,17 @@
 import type { IUpload, Uploader } from '@nextcloud/files/upload'
 import type { UploadBatchStatus } from './uploadBatches.ts'
 
+import type { SessionCommand } from '../services/fileOperationBatches.ts'
+
+import { davResource } from '../services/fileOperationBatches.ts'
 import { UploadStatus } from '@nextcloud/files/upload'
 import { computed, shallowRef, triggerRef } from 'vue'
 import { createUploadBatch } from './uploadBatches.ts'
+
+export interface UploadRetrySource {
+	source: string
+	file: File
+}
 
 type UploadSource = Pick<Uploader, 'queue' | 'addEventListener' | 'removeEventListener'>
 export const uploadState = {
@@ -64,6 +72,8 @@ function observe(uploader: Uploader) {
 		}
 		return {
 			...identity,
+			undo: createdUploadUndo(upload),
+			retryUpload: upload.status === UploadStatus.FAILED && upload.file ? { source: upload.source, file: upload.file } : undefined,
 			name: upload.source.split('/').filter(Boolean).pop() ?? upload.source,
 			status: upload.status,
 			uploaded: upload.uploadedBytes,
@@ -88,6 +98,10 @@ function observe(uploader: Uploader) {
 				}
 				previousPath = path
 				uploadMembership.set(node, { batchId: batch.batchId, path })
+				if (node.status >= UploadStatus.FINISHED) {
+					const item = snapshot(node)
+					uploader.dispatchEvent(new CustomEvent('upload-operation-receipt', { detail: { batchId: batch.batchId, path, undo: item.undo, retryUpload: item.retryUpload } }))
+				}
 				batch.entry({
 					path,
 					kind: node.isDirectory || node.children.length > 0 ? 'directory' : 'file',
@@ -115,7 +129,11 @@ function observe(uploader: Uploader) {
 	uploader.addEventListener('uploadFinished', ({ detail }) => {
 		if (!treeRoots.has(detail) && !recorded.has(detail)) {
 			recorded.add(detail)
-			recent.value = [snapshot(detail), ...recent.value].slice(0, 30)
+			const item = snapshot(detail)
+			if (item.batchEntry && (item.undo || item.retryUpload)) {
+				uploader.dispatchEvent(new CustomEvent('upload-operation-receipt', { detail: { ...item.batchEntry, undo: item.undo, retryUpload: item.retryUpload } }))
+			}
+			recent.value = [item, ...recent.value].slice(0, 30)
 		}
 		revision.value++
 	})
@@ -135,5 +153,17 @@ function observe(uploader: Uploader) {
 		cancel(id: number) {
 			uploader.queue.find((upload) => identities.get(upload)?.id === id && upload.status < UploadStatus.ASSEMBLING)?.cancel()
 		},
+	}
+}
+
+export function createdUploadUndo(upload: IUpload): SessionCommand | undefined {
+	const receipt = upload.creationReceipt
+	if (upload.status !== UploadStatus.FINISHED || !receipt) {
+		return
+	}
+	const fileId = Number(receipt.fileId.match(/^(\d+)(?:[a-z]|$)/i)?.[1])
+	const source = davResource(receipt.destination, null)
+	if (source?.startsWith('files/') && Number.isSafeInteger(fileId) && fileId > 0 && /^"[^"\r\n]+"$/.test(receipt.etag)) {
+		return { operation: 'delete', entry: { source, fileId, sourceEtag: receipt.etag, requireTrash: true } }
 	}
 }

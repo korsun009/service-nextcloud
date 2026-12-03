@@ -56,9 +56,16 @@ describe('files_trashbin: API - emptyTrash', () => {
 		expect(await emptyTrash()).toEqual({ type: 'server-items', entries: [entry] })
 		expect(axiosMock.post).toHaveBeenCalledExactlyOnceWith(
 			expect.stringContaining('/operation-batches/empty-trash'),
-			{ requestId: expect.any(String) },
+			{ requestId: expect.any(String), compact: true },
 		)
 		expect(axiosMock.delete).not.toHaveBeenCalled()
+	})
+
+	it('does not download 28011 items to reconcile an empty-trash job', async () => {
+		const data = { id: 'bulk', total: 28011, status: 'completed', entries: [], counts: { succeeded: 28011 } }
+		axiosMock.post.mockResolvedValueOnce({ data: { ocs: { data } } })
+		expect(await emptyTrash()).toEqual({ type: 'refresh-trash' })
+		expect(axiosMock.get).not.toHaveBeenCalled()
 	})
 
 	it('never runs native cleanup if submission acceptance is ambiguous', async () => {
@@ -85,7 +92,7 @@ describe('files_trashbin: API - emptyTrash', () => {
 		axiosMock.get.mockResolvedValueOnce(snapshot('completed', [{ ...entry, status: 'succeeded' }, { ...other, status: 'conflict' }]))
 
 		expect(await emptyTrash()).toEqual({ type: 'server-items', entries: [entry] })
-		expect(axiosMock.get).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('/operation-batches/batch-a'))
+		expect(axiosMock.get).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('/operation-batches/batch-a'), { params: { compact: 1 } })
 		expect(axiosMock.delete).not.toHaveBeenCalled()
 		expect(ncDialogs.showInfo).toHaveBeenCalledWith('Emptying deleted files on the server')
 		expect(ncDialogs.showError).toHaveBeenCalledWith('Some files could not be permanently deleted')

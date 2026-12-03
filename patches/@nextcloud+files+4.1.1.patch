@@ -1,12 +1,18 @@
 diff --git a/node_modules/@nextcloud/files/dist/upload/uploader/Upload.d.ts b/node_modules/@nextcloud/files/dist/upload/uploader/Upload.d.ts
+index de4473d..91d9d20 100644
 --- a/node_modules/@nextcloud/files/dist/upload/uploader/Upload.d.ts
 +++ b/node_modules/@nextcloud/files/dist/upload/uploader/Upload.d.ts
-@@ -30,6 +30,12 @@
+@@ -30,6 +30,17 @@ export interface IUpload extends TypedEventTarget<UploadEvents> {
       * Whether the upload is chunked or not
       */
      readonly isChunked: boolean;
 +    /** Whether the upload represents a directory. */
 +    readonly isDirectory?: boolean;
++    /** Original input retained for explicit retry after a failed transfer. */
++    readonly file?: File;
++    /** Identity returned by the DAV request that actually created this file. */
++    readonly creationReceipt?: { destination: string; fileId: string; etag: string };
++
 +    /** The cause of a terminal error, if available. */
 +    readonly error?: Error;
 +    /** Whether a parent folder prevented this item from starting. */
@@ -14,7 +20,7 @@ diff --git a/node_modules/@nextcloud/files/dist/upload/uploader/Upload.d.ts b/no
      /**
       * The total size of the upload in bytes
       */
-@@ -67,8 +73,16 @@
+@@ -67,8 +78,16 @@ export interface IUploadOptions {
      noChunking: boolean;
      retries: number;
  }
@@ -32,7 +38,7 @@ diff --git a/node_modules/@nextcloud/files/dist/upload/uploader/Upload.d.ts b/no
      protected readonly options: IUploadOptions & CustomOpts;
      protected constructor(options: Partial<IUploadOptions> & CustomOpts);
      /**
-@@ -87,9 +101,12 @@
+@@ -87,9 +106,12 @@ export declare abstract class Upload<CustomOpts = object> extends TypedEventTarg
       */
      rebase(source: string): void;
      /**
@@ -129,24 +135,22 @@ diff --git a/node_modules/@nextcloud/files/dist/upload/uploader/UploadFile.d.ts 
      constructor(destination: string, fileHandle: File | FileSystemFileEntry, options?: Partial<IUploadOptions>);
      get isChunked(): boolean;
 diff --git a/node_modules/@nextcloud/files/dist/upload/uploader/UploadFile.mjs b/node_modules/@nextcloud/files/dist/upload/uploader/UploadFile.mjs
+index 42f200a..07df3e3 100644
 --- a/node_modules/@nextcloud/files/dist/upload/uploader/UploadFile.mjs
 +++ b/node_modules/@nextcloud/files/dist/upload/uploader/UploadFile.mjs
-@@ -1,11 +1,10 @@
+@@ -1,10 +1,8 @@
  import axios from "@nextcloud/axios";
  import { join } from "@nextcloud/paths";
  import { isPublicShare } from "@nextcloud/sharing/public";
 -import { UploadCancelledError } from "../errors/UploadCancelledError.mjs";
 -import { UploadFailedError } from "../errors/UploadFailedError.mjs";
-+import logger from "../../utils/logger.mjs";
  import { getMaxChunksSize, supportsPublicChunking } from "../utils/config.mjs";
 -import { getMtimeHeader, isRequestAborted } from "../utils/requests.mjs";
--import { getChunk, initChunkWorkspace, uploadData } from "../utils/upload.mjs";
 +import { getMtimeHeader } from "../utils/requests.mjs";
-+import { getChunk, uploadData, initChunkWorkspace } from "../utils/upload.mjs";
+ import { getChunk, initChunkWorkspace, uploadData } from "../utils/upload.mjs";
  import { encodeUrl } from "../utils/url.mjs";
  import { Upload, UploadStatus } from "./Upload.mjs";
- /*!
-@@ -16,21 +15,12 @@
+@@ -16,21 +14,23 @@ class UploadFile extends Upload {
    #fileHandle;
    #file;
    source;
@@ -155,6 +159,17 @@ diff --git a/node_modules/@nextcloud/files/dist/upload/uploader/UploadFile.mjs b
 -  totalBytes = 0;
 -  uploadedBytes = -1;
    numberOfChunks = 1;
++  creationReceipt;
++  get file() {
++    return this.#file;
++  }
++  #rememberCreation(response, destination) {
++    const fileId = response.headers["oc-fileid"];
++    const etag = response.headers["oc-etag"] ?? response.headers.etag;
++    if (response.status === 201 && typeof fileId === "string" && typeof etag === "string") {
++      this.creationReceipt = { destination, fileId, etag };
++    }
++  }
    constructor(destination, fileHandle, options = {}) {
      super(options);
      this.source = destination;
@@ -168,7 +183,7 @@ diff --git a/node_modules/@nextcloud/files/dist/upload/uploader/UploadFile.mjs b
    }
    get isChunked() {
      const maxChunkSize = getMaxChunksSize("size" in this.#fileHandle ? this.#fileHandle.size : void 0);
-@@ -41,43 +31,34 @@
+@@ -41,43 +41,34 @@ class UploadFile extends Upload {
        throw new Error("Upload already started");
      }
      this.startTime = Date.now();
@@ -224,7 +239,7 @@ diff --git a/node_modules/@nextcloud/files/dist/upload/uploader/UploadFile.mjs b
    }
    /**
     * Internal implementation of the upload process for chunked uploads.
-@@ -87,25 +68,16 @@
+@@ -87,95 +78,81 @@ class UploadFile extends Upload {
    async #uploadChunked(queue) {
      this.status = UploadStatus.UPLOADING;
      const destination = encodeUrl(this.source);
@@ -242,81 +257,65 @@ diff --git a/node_modules/@nextcloud/files/dist/upload/uploader/UploadFile.mjs b
 -      promises.push(queue.add(async () => {
 -        await this.#uploadChunk(chunk, join(temporaryUrl, String(i)));
 -      }));
--    }
++    const temporaryUrl = await queue.add(
++      () => initChunkWorkspace(destination, this.options.retries, isPublicShare(), this.options.headers, this.signal),
++      { signal: this.signal }
++    );
++    const chunkSize = getMaxChunksSize(this.totalBytes);
++    const chunks = Array.from({ length: this.numberOfChunks }, (_, index) => queue.add(async () => {
++      this.signal.throwIfAborted();
++      const offset = index * chunkSize;
++      const length = index === this.numberOfChunks - 1 ? this.totalBytes - offset : chunkSize;
++      const chunk = await getChunk(this.#file, offset, length);
++      await this.#uploadChunk(chunk, join(temporaryUrl, String(index + 1)), destination);
++    }, { signal: this.signal }));
++    const results = await Promise.allSettled(chunks);
++    const failed = results.find((result) => result.status === "rejected");
++    if (failed) {
++      throw failed.reason;
+     }
 -    this.status = UploadStatus.UPLOADING;
 -    queue.add(async () => {
 -      try {
 -        await Promise.all(promises);
-+    const temporaryUrl = await enqueueRequest(
-+      queue,
-+      this.signal,
-+      () => initChunkWorkspace(destination, this.options.retries, isPublicShare(), this.options.headers, this.signal)
-+    );
-+    let assembling = false;
-+    try {
-+      await this.#putChunks(queue, temporaryUrl, destination);
-+      await enqueueRequest(queue, this.signal, async () => {
-+        assembling = true;
-         this.status = UploadStatus.ASSEMBLING;
-         await axios.request({
-           method: "MOVE",
-@@ -117,65 +89,89 @@
-             Destination: destination
-           }
-         });
+-        this.status = UploadStatus.ASSEMBLING;
+-        await axios.request({
+-          method: "MOVE",
+-          url: `${temporaryUrl}/.file`,
+-          headers: {
+-            ...this.options.headers,
+-            ...getMtimeHeader(this.#file),
+-            "OC-Total-Length": this.totalBytes,
+-            Destination: destination
+-          }
+-        });
 -        this.status = UploadStatus.FINISHED;
-+      });
-+    } catch (error) {
-+      if (!assembling) {
-+        try {
-+          await axios.request({ method: "DELETE", url: temporaryUrl, headers: this.options.headers });
-+        } catch (cleanupError) {
-+          logger.debug("Could not remove the temporary upload workspace", { error: cleanupError });
-+        }
-+      }
-+      throw error;
-+    }
-+  }
-+  /**
-+   * Stop dispatching this file's parts on the first terminal failure.
-+   *
-+   * @param queue - Shared request queue
-+   * @param temporaryUrl - Workspace created for this file
-+   * @param destination - Encoded final URL
-+   */
-+  async #putChunks(queue, temporaryUrl, destination) {
-+    const failure = new AbortController();
-+    const signal = AbortSignal.any([this.signal, failure.signal]);
-+    const chunkSize = getMaxChunksSize(this.totalBytes);
-+    signal.throwIfAborted();
-+    const chunks = Array.from({ length: this.numberOfChunks }, (_, index) => enqueueRequest(queue, signal, async () => {
-+      try {
-+        const offset = index * chunkSize;
-+        const length = Math.min(chunkSize, this.totalBytes - offset);
-+        const chunk = await getChunk(this.#file, offset, length);
-+        signal.throwIfAborted();
-+        await this.#uploadChunk(chunk, join(temporaryUrl, String(index + 1)), destination, signal);
-       } catch (error) {
+-      } catch (error) {
 -        this.cancel();
 -        if (isRequestAborted(error)) {
 -          this.status = UploadStatus.CANCELLED;
 -          throw new UploadCancelledError(error);
--        }
++    await queue.add(async () => {
++      this.signal.throwIfAborted();
++      this.status = UploadStatus.ASSEMBLING;
++      const response = await axios.request({
++        method: "MOVE",
++        url: `${temporaryUrl}/.file`,
++        headers: {
++          ...this.options.headers,
++          ...getMtimeHeader(this.#file),
++          "OC-Total-Length": this.totalBytes,
++          Destination: destination
+         }
 -        this.status = UploadStatus.FAILED;
 -        throw new UploadFailedError(error);
 -      } finally {
 -        this.dispatchTypedEvent("finished", new CustomEvent("finished", { detail: this }));
-+        failure.abort(error);
-+        throw error;
-       }
+-      }
 -    });
-+    }));
-+    const results = await Promise.allSettled(chunks);
-+    signal.throwIfAborted();
-+    const failed = results.find((result) => result.status === "rejected");
-+    if (failed) {
-+      throw failed.reason;
-+    }
++      });
++      this.#rememberCreation(response, destination);
++    }, { signal: this.signal });
    }
    /**
     * Internal helper to share logic for uploading a chunk of data for both chunked and non-chunked uploads.
@@ -324,10 +323,9 @@ diff --git a/node_modules/@nextcloud/files/dist/upload/uploader/UploadFile.mjs b
     * @param chunk - The chunk to upload
     * @param url - The target URL
 +   * @param destinationFile - Encoded final URL required by chunked DAV requests
-+   * @param signal - Aborts the active transfer when cancelled or a sibling part failed
     */
 -  async #uploadChunk(chunk, url) {
-+  async #uploadChunk(chunk, url, destinationFile, signal = this.signal) {
++  async #uploadChunk(chunk, url, destinationFile) {
      let accountedBytes = 0;
      let sentBytes = 0;
 -    try {
@@ -354,11 +352,11 @@ diff --git a/node_modules/@nextcloud/files/dist/upload/uploader/UploadFile.mjs b
 -            ...getMtimeHeader(this.#file),
 -            "Content-Type": this.#file.type
 -          }
-+    await uploadData(
++    const response = await uploadData(
 +      url,
 +      chunk,
 +      {
-+        signal,
++        signal: this.signal,
 +        retries: this.options.retries,
 +        destinationFile,
 +        onUploadProgress: ({ bytes }) => {
@@ -389,32 +387,15 @@ diff --git a/node_modules/@nextcloud/files/dist/upload/uploader/UploadFile.mjs b
        }
 -      this.status = UploadStatus.FAILED;
 -      throw new UploadFailedError(error);
--    }
 +    );
++    if (!destinationFile) {
++      this.#rememberCreation(response, url);
+     }
 +    this.uploadedBytes += chunk.size - accountedBytes;
 +    this.dispatchTypedEvent("progress", new CustomEvent("progress", { detail: this }));
    }
  }
  async function getFile(fileHandle) {
-@@ -184,6 +180,18 @@
-   }
-   return await new Promise((resolve, reject) => fileHandle.file(resolve, reject));
- }
-+function enqueueRequest(queue, signal, request) {
-+  signal.throwIfAborted();
-+  const queued = new AbortController();
-+  const cancelQueued = () => queued.abort(signal.reason);
-+  const detach = () => signal.removeEventListener("abort", cancelQueued);
-+  signal.addEventListener("abort", cancelQueued, { once: true });
-+  return queue.add(() => {
-+    detach();
-+    signal.throwIfAborted();
-+    return request();
-+  }, { signal: queued.signal }).finally(detach);
-+}
- export {
-   UploadFile
- };
 diff --git a/node_modules/@nextcloud/files/dist/upload/uploader/UploadFileTree.d.ts b/node_modules/@nextcloud/files/dist/upload/uploader/UploadFileTree.d.ts
 --- a/node_modules/@nextcloud/files/dist/upload/uploader/UploadFileTree.d.ts
 +++ b/node_modules/@nextcloud/files/dist/upload/uploader/UploadFileTree.d.ts

@@ -568,6 +568,7 @@ export default defineComponent({
 	},
 
 	async mounted() {
+		window.addEventListener('files:operation-refresh', this.onOperationRefresh)
 		subscribe('files:node:updated', this.onUpdatedNode)
 
 		// reload on settings change
@@ -592,6 +593,7 @@ export default defineComponent({
 	},
 
 	beforeUnmount() {
+		window.removeEventListener('files:operation-refresh', this.onOperationRefresh)
 		this.controller.abort()
 		this.promise = null
 		this.activeStore.isFolderNavigating = false
@@ -602,6 +604,12 @@ export default defineComponent({
 	},
 
 	methods: {
+		onOperationRefresh(event: Event) {
+			const view = (event as CustomEvent<string | undefined>).detail
+			if (!view || this.currentView?.id === view) {
+				void this.fetchContent()
+			}
+		},
 		displayFolder(folder: IFolder, location: FolderLocation) {
 			const previous = this.displayedLocation
 			if (previous?.view !== location.view || previous?.directory !== location.directory) {

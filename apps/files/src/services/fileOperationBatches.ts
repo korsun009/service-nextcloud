@@ -9,6 +9,7 @@ import type PQueue from 'p-queue'
 import { getCurrentUser } from '@nextcloud/auth'
 import axios from '@nextcloud/axios'
 import { showError, showWarning } from '@nextcloud/dialogs'
+import { loadState } from '@nextcloud/initial-state'
 import { t } from '@nextcloud/l10n'
 import { generateOcsUrl, generateRemoteUrl, generateUrl } from '@nextcloud/router'
 import { getSharingToken } from '@nextcloud/sharing/public'
@@ -18,11 +19,16 @@ export type FileOperation = 'move' | 'copy' | 'delete'
 export type FileOperationMode = 'client' | 'server'
 export type FileOperationStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'conflict' | 'skipped' | 'cancelled' | 'uncertain'
 
+export type SessionCommand = { operation: FileOperation, entry: Pick<FileOperationEntry, 'source' | 'destination' | 'fileId' | 'sourceEtag' | 'requireTrash' | 'overwrite' | 'destinationEtag'> } | { receipt: string }
+export type HistoryAction = 'undo' | 'redo' | 'retry'
+
 export interface FileOperationEntry {
 	source: string
 	destination?: string
 	overwrite?: boolean
 	destinationEtag?: string
+	sourceEtag?: string
+	requireTrash?: boolean
 	fileId?: number
 	status?: 'skipped' | 'cancelled' | 'failed'
 	error?: string
@@ -35,6 +41,8 @@ export interface FileOperationResult extends Omit<FileOperationEntry, 'status'> 
 	statusCode?: number
 	serverBatchId?: string
 	serverOrdinal?: number
+	receipt?: string
+	retry?: SessionCommand
 	startedAt?: number
 	completedAt?: number
 	updatedAt: number
@@ -48,6 +56,7 @@ export interface FileOperationBatch {
 	entries: FileOperationResult[]
 	createdAt: number
 	observedFinished: boolean
+	action?: HistoryAction
 }
 
 type OperationRunner = (entry: FileOperationEntry, ordinal: number) => Promise<unknown>
@@ -65,6 +74,21 @@ export const fileOperationEvents = eventTarget
 const pending = (status: FileOperationStatus) => status === 'queued' || status === 'running'
 const pollInterval = 1000
 const serverBatchLimit = 500
+
+export function operationRequestId(): string {
+	if (crypto.randomUUID) {
+		return crypto.randomUUID()
+	}
+	const bytes = crypto.getRandomValues(new Uint8Array(16))
+	bytes[6] = (bytes[6]! & 0x0f) | 0x40
+	bytes[8] = (bytes[8]! & 0x3f) | 0x80
+	const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+	return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
+}
+
+export function supportsSessionReceipts() {
+	return !!getCurrentUser() && !getSharingToken() && 'operation_auto_open' in loadState<Record<string, unknown>>('files', 'config', {})
+}
 
 /**
  * @param source Encoded node URL
@@ -100,6 +124,10 @@ export function davResource(source: string, shareToken: string | null, allowShar
 function operationFailure(error: unknown): Pick<FileOperationResult, 'status' | 'error' | 'statusCode'> {
 	const response = (error as { response?: { status?: number }, status?: number } | null)?.response
 	const statusCode = response?.status ?? (error as { status?: number } | null)?.status
+	const code = (response as { data?: { ocs?: { data?: { code?: string } } } } | undefined)?.data?.ocs?.data?.code
+	if (code) {
+		return { status: code === 'operation_result_uncertain' ? 'uncertain' : statusCode === 412 || statusCode === 409 ? 'conflict' : 'failed', statusCode, error: code }
+	}
 	if (statusCode === 412) {
 		return { status: 'conflict', statusCode, error: t('files', 'A file or folder with that name already exists in this folder') }
 	}
@@ -144,10 +172,9 @@ export async function runFileOperationBatch(
 	entries: FileOperationEntry[],
 	executeInBrowser: OperationRunner,
 	onSuccess: OperationRunner,
-	scheduling?: { queue?: PQueue, parallel?: boolean, onServerAccepted?: () => void },
+	scheduling?: { queue?: PQueue, parallel?: boolean, onServerAccepted?: () => void, requestId?: string, action?: HistoryAction, commands?: (SessionCommand | undefined)[] },
 ): Promise<FileOperationResult[]> {
-	const requestId = crypto.randomUUID?.()
-		?? [...crypto.getRandomValues(new Uint8Array(16))].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+	const requestId = scheduling?.requestId ?? operationRequestId()
 	const results: FileOperationResult[] = entries.map((entry, ordinal) => ({
 		...entry,
 		ordinal,
@@ -174,7 +201,7 @@ export async function runFileOperationBatch(
 	const publish = (observedFinished = false) => {
 		announced = true
 		eventTarget.dispatchEvent(new CustomEvent<FileOperationBatch>('file-operation-batch', {
-			detail: { id, requestId, operation, mode, entries: results.map((entry) => ({ ...entry })), createdAt, observedFinished },
+			detail: { id, requestId, operation, action: scheduling?.action, mode, entries: results.map((entry) => ({ ...entry })), createdAt, observedFinished },
 		}))
 	}
 	const setResult = (ordinal: number, state: ResultState) => {
@@ -190,16 +217,51 @@ export async function runFileOperationBatch(
 			logger.warn('Could not refresh the result of a confirmed file operation', { error, operation })
 		}
 	}
+	let stopRequested = false
+	const stop = (event: Event) => {
+		const target = (event as CustomEvent<string | null>).detail
+		if (target === null || target === id) {
+			stopRequested = true
+		}
+	}
+	window.addEventListener('files:stop-local-operation', stop)
+	const shareToken = getSharingToken()
+	const useReceipts = supportsSessionReceipts()
 	const runLocal = async (index: number) => {
+		if (stopRequested) {
+			setResult(index, { status: 'cancelled', completedAt: Date.now() })
+			return
+		}
 		setResult(index, { status: 'running', startedAt: Date.now() })
 		try {
-			await executeInBrowser(entries[index]!, index)
+			const original = entries[index]!
+			const resource = davResource(original.source, shareToken)
+			const target = original.destination ? davResource(original.destination, shareToken) : undefined
+			let command = scheduling?.commands?.[index]
+			if (!command && useReceipts && original.fileId && resource?.startsWith('files/') && (!original.destination || target?.startsWith('files/'))) {
+				command = { operation, entry: { source: resource, destination: target, fileId: original.fileId, sourceEtag: original.sourceEtag, requireTrash: original.requireTrash, overwrite: original.overwrite, destinationEtag: original.destinationEtag } }
+			}
+			if (command) {
+				results[index]!.retry = command
+				const { data } = await axios.post<OCSResponse<{ status: string, receipt?: string }>>(generateOcsUrl('apps/files/api/v1/operation-batches/session/execute'), command)
+				if (data.ocs.data.status !== 'succeeded') {
+					throw new Error('Unconfirmed session operation')
+				}
+				results[index]!.receipt = data.ocs.data.receipt
+			} else {
+				if (original.requireTrash) {
+					throw Object.assign(new Error('Cannot guarantee that this storage supports trash'), { status: 409 })
+				}
+				await executeInBrowser(original, index)
+			}
 			setResult(index, { status: 'succeeded', completedAt: Date.now() })
 			await refresh(index)
 		} catch (error) {
 			logger.debug('File operation failed', { operation, error })
 			const failure = operationFailure(error)
-			setResult(index, { ...failure, completedAt: Date.now() })
+			// A lost response can follow a committed mutation. Replaying a destructive request here is unsafe.
+			const uncertain = results[index]!.retry && (!failure.statusCode || failure.statusCode >= 500)
+			setResult(index, { ...failure, ...(uncertain && { status: 'uncertain', error: 'operation_result_uncertain' }), completedAt: Date.now() })
 		}
 	}
 	const scheduleLocal = (index: number) => scheduling?.queue ? scheduling.queue.add(() => runLocal(index)) : runLocal(index)
@@ -221,7 +283,6 @@ export async function runFileOperationBatch(
 			setResult(index, { status: 'uncertain', error: t('files', 'Could not confirm the operation status') })
 		}
 	}
-	const shareToken = getSharingToken()
 	const endpoint = shareToken
 		? generateUrl('/apps/files/public-operation-batches/' + encodeURIComponent(shareToken))
 		: generateOcsUrl('apps/files/api/v1/operation-batches')
@@ -232,6 +293,13 @@ export async function runFileOperationBatch(
 		davEntries: Array<Omit<FileOperationEntry, 'status' | 'error'>>,
 		attempt = 0,
 	): Promise<void> => {
+		if (stopRequested) {
+			for (const index of indexes) {
+				setResult(index, { status: 'cancelled', completedAt: Date.now() })
+			}
+			settleAdmission(indexes)
+			return
+		}
 		let accepted = false
 		try {
 			const { data } = await axios.post<OCSResponse<ServerBatch> | ServerBatch>(endpoint, {
@@ -248,6 +316,14 @@ export async function runFileOperationBatch(
 			}
 			publish()
 			settleAdmission(indexes, true)
+			if (stopRequested && !shareToken) {
+				await axios.delete(endpoint + '/' + encodeURIComponent(serverBatchId))
+				for (const index of indexes) {
+					setResult(index, { status: 'cancelled', completedAt: Date.now() })
+				}
+				window.dispatchEvent(new Event('files:operation-refresh'))
+				return
+			}
 			const refreshed = new Set<number>()
 			let consecutiveErrors = 0
 			while (true) {
@@ -321,15 +397,16 @@ export async function runFileOperationBatch(
 		}
 	}
 	try {
-		const potentialServerEntries = shareToken || getCurrentUser() ? active : []
+		const potentialServerEntries = !scheduling?.commands && (shareToken || getCurrentUser()) ? active : []
 		const serverEntries = potentialServerEntries.map((ordinal) => {
-			const { source, destination, fileId, overwrite, destinationEtag } = entries[ordinal]!
+			const { source, destination, fileId, overwrite, destinationEtag, requireTrash } = entries[ordinal]!
 			return {
 				source: davResource(source, shareToken),
 				destination: destination ? davResource(destination, shareToken) : undefined,
 				fileId,
 				overwrite,
 				destinationEtag,
+				...(requireTrash && { requireTrash }),
 			}
 		})
 		const eligible = serverEntries.filter((entry): entry is (typeof serverEntries)[number] & { source: string } => Boolean(entry.source && (operation === 'delete' || entry.destination)))
@@ -373,6 +450,7 @@ export async function runFileOperationBatch(
 		}
 	} finally {
 		publish(true)
+		window.removeEventListener('files:stop-local-operation', stop)
 	}
 	if (results.some(({ status, error }) => status === 'skipped' && error === 'file_busy')) {
 		showWarning(t('files', 'The files are locked'))

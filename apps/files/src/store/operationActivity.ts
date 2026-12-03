@@ -22,6 +22,7 @@ export interface ServerItem {
 export interface ServerSummary {
 	id: string
 	operation: FileOperation
+	action?: 'undo' | 'redo' | 'retry' | null
 	emptyTrash?: boolean
 	total: number
 	createdAt: number
@@ -34,6 +35,12 @@ export interface ServerSummary {
 type LocalBatch = FileOperationBatch & { emptyTrash?: boolean }
 const local = shallowRef(new Map<string, LocalBatch>())
 const recentLimit = 50
+// Survives switching between Files views and is discarded with the page session.
+const dismissed = shallowRef(new Set<string>())
+export function dismissOperation(id: string) {
+	dismissed.value.add(id)
+	triggerRef(dismissed)
+}
 
 /**
  *
@@ -60,8 +67,13 @@ window.addEventListener('file-operation-entry', ((event: CustomEvent<{ id: strin
 		triggerRef(local)
 	}
 }) as EventListener)
-window.addEventListener('files:trash-cleanup', ((event: CustomEvent<{ id: string, createdAt: number, status: FileOperationStatus }>) => {
+window.addEventListener('files:trash-cleanup', ((event: CustomEvent<{ id: string, createdAt: number, status: FileOperationStatus | 'accepted' }>) => {
 	const { id, createdAt, status } = event.detail
+	if (status === 'accepted') {
+		local.value.delete(id)
+		triggerRef(local)
+		return
+	}
 	remember({
 		id,
 		requestId: id,
@@ -80,6 +92,7 @@ window.addEventListener('files:trash-cleanup', ((event: CustomEvent<{ id: string
 export function useOperationActivity() {
 	const summaries = shallowRef<ServerSummary[]>([])
 	const details = shallowRef(new Map<string, ServerItem[]>())
+	const pages = shallowRef(new Map<string, { after: number, next: number | null, back: number[] }>())
 	const detailError = shallowRef(new Set<string>())
 	const stale = ref(false)
 	const endpoint = generateOcsUrl('apps/files/api/v1/operation-batches')
@@ -93,15 +106,17 @@ export function useOperationActivity() {
 	 *
 	 * @param id Server batch visible to the current account
 	 */
-	async function fetchDetails(id: string) {
+	async function fetchDetails(id: string, after = pages.value.get(id)?.after ?? -1, back = pages.value.get(id)?.back ?? []) {
 		if (fetching.has(id) || controller.signal.aborted) {
 			return
 		}
 		fetching.add(id)
 		try {
-			const { data } = await axios.get<OCSResponse<{ entries: ServerItem[] }>>(endpoint + '/' + encodeURIComponent(id), { signal: controller.signal })
+			const { data } = await axios.get<OCSResponse<{ entries: ServerItem[], nextAfter?: number | null }>>(endpoint + '/' + encodeURIComponent(id) + '/entries', { params: { after, limit: 100 }, signal: controller.signal })
 			if (!controller.signal.aborted) {
 				details.value.set(id, data.ocs.data.entries)
+				pages.value.set(id, { after, next: data.ocs.data.nextAfter ?? null, back })
+				triggerRef(pages)
 				detailError.value.delete(id)
 				triggerRef(details)
 				triggerRef(detailError)
@@ -132,10 +147,14 @@ export function useOperationActivity() {
 			}
 			const previous = new Map(summaries.value.map((s) => [s.id, s]))
 			summaries.value = data.ocs.data.batches
+			if (summaries.value.some((s) => s.status === 'completed' && s.action && previous.get(s.id)?.status !== 'completed')) {
+				window.dispatchEvent(new Event('files:operation-refresh'))
+			}
 			const live = new Set(summaries.value.map((s) => s.id))
 			for (const id of details.value.keys()) {
 				if (!live.has(id)) {
 					details.value.delete(id)
+					pages.value.delete(id)
 					detailError.value.delete(id)
 				}
 			}
@@ -172,16 +191,35 @@ export function useOperationActivity() {
 		}
 	}
 
+	function onServerUpdate(event: Event) {
+		const batch = (event as CustomEvent<ServerSummary | undefined>).detail
+		if (batch?.id && batch.operation && getCurrentUser() && !getSharingToken()) {
+			summaries.value = [batch, ...summaries.value.filter((row) => row.id !== batch.id)]
+		}
+		void refresh()
+	}
+
 	onMounted(() => {
 		document.addEventListener('visibilitychange', refresh)
-		window.addEventListener('files:server-trash-updated', refresh)
+		window.addEventListener('files:server-trash-updated', onServerUpdate)
 		void refresh()
 	})
 	onBeforeUnmount(() => {
 		controller.abort()
 		document.removeEventListener('visibilitychange', refresh)
-		window.removeEventListener('files:server-trash-updated', refresh)
+		window.removeEventListener('files:server-trash-updated', onServerUpdate)
 		clearTimeout(timer)
 	})
-	return { local, summaries, details, detailError, stale, refresh, expand }
+	function changePage(id: string, direction: 'next' | 'previous') {
+		const page = pages.value.get(id)
+		if (!page) {
+			return
+		}
+		if (direction === 'next' && page.next !== null) {
+			void fetchDetails(id, page.next, [...page.back, page.after])
+		} else if (direction === 'previous' && page.back.length) {
+			void fetchDetails(id, page.back.at(-1), page.back.slice(0, -1))
+		}
+	}
+	return { local, dismissed, summaries, details, detailError, stale, refresh, expand, pages, changePage }
 }

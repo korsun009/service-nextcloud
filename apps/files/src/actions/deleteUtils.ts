@@ -10,6 +10,7 @@ import axios from '@nextcloud/axios'
 import { getCapabilities } from '@nextcloud/capabilities'
 import { FileType } from '@nextcloud/files'
 import { n, t } from '@nextcloud/l10n'
+import { supportsSessionReceipts } from '../services/fileOperationBatches.ts'
 import { pinia } from '../store/index.ts'
 import { useUserConfigStore } from '../store/userconfig.ts'
 
@@ -132,7 +133,10 @@ export function displayName({ nodes, view }: { nodes: INode[], view: IView }) {
 /**
  *
  */
-export function shouldAskForConfirmation() {
+export function shouldAskForConfirmation(nodes: INode[], view: IView) {
+	if (!isTrashbinEnabled() || !supportsSessionReceipts() || view.id === 'trashbin' || nodes.some((node) => node.attributes['is-mount-root'] === true)) {
+		return true
+	}
 	const userConfig = useUserConfigStore(pinia)
 	return userConfig.userConfig.show_dialog_deletion !== false
 }
