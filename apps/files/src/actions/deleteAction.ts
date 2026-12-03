@@ -14,6 +14,7 @@ import { FileType, Permission } from '@nextcloud/files'
 import { loadState } from '@nextcloud/initial-state'
 import { t } from '@nextcloud/l10n'
 import PQueue from 'p-queue'
+import { strongEtag } from '../utils/strongEtag.ts'
 import { runFileOperationBatch } from '../services/fileOperationBatches.ts'
 import { logger } from '../utils/logger.ts'
 import { askConfirmation, canDisconnectOnly, canUnshareOnly, deleteNode, displayName, shouldAskForConfirmation } from './deleteUtils.ts'
@@ -54,13 +55,13 @@ export const action: IFileAction = {
 			.every((permission) => (permission & Permission.DELETE) !== 0)
 	},
 
-	async exec({ nodes, view, trigger }: TriggeredActionContext) {
+	async exec({ nodes, view }: TriggeredActionContext) {
 		try {
+			const requireTrash = !shouldAskForConfirmation(nodes, view)
 			let confirm = true
 
-			// Deleting via the hotkey is easy to trigger by accident, so always confirm it
-			if (shouldAskForConfirmation() || trigger === 'hotkey') {
-				confirm = await askConfirmation([nodes[0]], view)
+			if (!requireTrash) {
+				confirm = await askConfirmation(nodes, view)
 			}
 
 			// If the user cancels the deletion, we don't want to do anything
@@ -68,19 +69,18 @@ export const action: IFileAction = {
 				return null
 			}
 
-			return (await runDeleteAction(nodes))[0] ?? null
+			return (await runDeleteAction(nodes, requireTrash))[0] ?? null
 		} catch (error) {
 			logger.error('Error while deleting a file', { error, source: nodes[0].source, node: nodes[0] })
 			return false
 		}
 	},
 
-	async execBatch({ nodes, view, trigger, onServerAccepted }: TriggeredBatchActionContext) {
+	async execBatch({ nodes, view, onServerAccepted }: TriggeredBatchActionContext) {
+		const requireTrash = !shouldAskForConfirmation(nodes, view)
 		let confirm = true
 
-		if (shouldAskForConfirmation() || trigger === 'hotkey') {
-			confirm = await askConfirmation(nodes, view)
-		} else if (nodes.length >= 5 && !canUnshareOnly(nodes) && !canDisconnectOnly(nodes)) {
+		if (!requireTrash) {
 			confirm = await askConfirmation(nodes, view)
 		}
 
@@ -89,7 +89,7 @@ export const action: IFileAction = {
 			return nodes.map(() => null)
 		}
 
-		return runDeleteAction(nodes, onServerAccepted)
+		return runDeleteAction(nodes, requireTrash, onServerAccepted)
 	},
 
 	destructive: true,
@@ -105,11 +105,11 @@ export const action: IFileAction = {
  * @param nodes Files and folders selected for deletion
  * @param onServerAccepted Release the selection lock once the server has accepted the task
  */
-async function runDeleteAction(nodes: INode[], onServerAccepted?: () => void) {
+async function runDeleteAction(nodes: INode[], requireTrash: boolean, onServerAccepted?: () => void) {
 	const selected = new Set<string>()
 	const parents = nodes.filter((node) => node.type === FileType.Folder && (node.permissions & Permission.DELETE) !== 0)
 	const entries = nodes.map((node) => {
-		const entry = { source: node.encodedSource, fileId: node.fileid }
+		const entry = { source: node.encodedSource, fileId: node.fileid, sourceEtag: strongEtag(node), ...(requireTrash && { requireTrash }) }
 		if ((node.permissions & Permission.DELETE) === 0) {
 			return { ...entry, status: 'failed' as const }
 		}

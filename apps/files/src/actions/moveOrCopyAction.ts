@@ -18,6 +18,7 @@ import { FileType, getUniqueName, NodeStatus, Permission } from '@nextcloud/file
 import { n, t } from '@nextcloud/l10n'
 import { basename, join } from '@nextcloud/paths'
 import Vue from 'vue'
+import { strongEtag } from '../utils/strongEtag.ts'
 import { runFileOperationBatch } from '../services/fileOperationBatches.ts'
 import { defaultGetContents } from '../services/Files.ts'
 import { fetchNode } from '../services/WebdavClient.ts'
@@ -144,7 +145,7 @@ export async function handleCopyMoveNodesTo(
 	const takenNames = new Set<string>()
 	const plan = nodes.map((node, index): FileOperationEntry => {
 		const status = availability[index]
-		const entry = { source: node.encodedSource, fileId: node.fileid }
+		const entry = { source: node.encodedSource, fileId: node.fileid, sourceEtag: strongEtag(node) }
 		if (status) {
 			return { ...entry, status }
 		}
@@ -228,21 +229,6 @@ export async function handleCopyMoveNodesTo(
 			Vue.set(node, 'status', undefined)
 		}
 		actionFinished()
-	}
-}
-
-/**
- * @param node Destination seen before confirming replacement
- */
-function strongEtag(node: INode) {
-	const value = node.attributes.getetag ?? node.attributes.etag
-	if (typeof value !== 'string' || value.startsWith('W/')) {
-		return
-	}
-	const normalized = value.startsWith('"') ? value : '"' + value + '"'
-	// A DAV conditional ETag is enclosed in square brackets.
-	if (/^"[\x21\x23-\x5A\x5C\x5E-\x7E]{1,200}"$/.test(normalized)) {
-		return normalized
 	}
 }
 

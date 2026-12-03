@@ -344,6 +344,13 @@ class ChunkingV2Plugin extends ServerPlugin {
 		if (!$this->uploadFolder instanceof UploadFolder || empty($this->server->httpRequest->getHeader(self::DESTINATION_HEADER))) {
 			throw new BadRequest('Skipping chunked file writing as the destination header was not passed');
 		}
+		if ($this->server->httpRequest->getHeader(ChunkingPlugin::CREATE_ONLY) === '1') {
+			if ($this->uploadId !== null) {
+				throw new \Sabre\DAV\Exception\Conflict('The upload workspace was initialized for multipart writing');
+			}
+			// Optimized multipart may write directly into the final object. Use isolated chunks for create-only transfers.
+			throw new BadRequest('Use the stream assembly handler for this upload');
+		}
 		$this->checkChunkingStorage($this->uploadFolder);
 
 		if ($checkUploadMetadata && ($this->uploadId === null || $this->uploadPath === null)) {

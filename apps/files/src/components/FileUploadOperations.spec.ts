@@ -105,7 +105,7 @@ test('rebuilds the worker history on mount and loads item details only when expa
 	vi.mocked(getCurrentUser).mockReturnValue({ uid: 'tester' } as ReturnType<typeof getCurrentUser>)
 	const summary = { id: 'history-rename', createdAt: 123, updatedAt: 124, operation: 'move', status: 'completed', total: 1, first: { source: 'files/tester/old.txt', destination: 'files/tester/new.txt' }, counts: { conflict: 1 } }
 	const response = (data: object) => ({ data: { ocs: { data } } })
-	vi.mocked(axios.get).mockImplementation(async (url: string) => response(url.endsWith('/history-rename')
+	vi.mocked(axios.get).mockImplementation(async (url: string) => response(url.endsWith('/history-rename/entries')
 		? { entries: [{ ordinal: 0, ...summary.first, status: 'conflict' }] }
 		: { batches: [summary] }))
 	const { wrapper } = mountOperations()
@@ -117,7 +117,7 @@ test('rebuilds the worker history on mount and loads item details only when expa
 		await wrapper.get('.file-activity__filters button:nth-child(3)').trigger('click')
 		expect(wrapper.text()).toContain('Rename')
 		expect(wrapper.text()).toContain('old.txt')
-		expect(vi.mocked(axios.get).mock.calls.filter(([url]) => url.endsWith('/history-rename'))).toHaveLength(0)
+		expect(vi.mocked(axios.get).mock.calls.filter(([url]) => url.endsWith('/history-rename/entries'))).toHaveLength(0)
 		await wrapper.get('.activity-row__summary').trigger('click')
 		await flushPromises()
 		expect(wrapper.text()).toContain('new.txt')

@@ -3,12 +3,19 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
+import type { SessionCommand } from '../services/fileOperationBatches.ts'
+import { davResource } from '../services/fileOperationBatches.ts'
 import type { Upload, Uploader } from '@nextcloud/upload'
 
 import { UploadStatus } from '@nextcloud/upload'
 import { computed, effectScope, reactive, shallowRef } from 'vue'
 
 type UploadSource = Pick<Uploader, 'queue' | 'addNotifier' | 'eta'>
+
+export interface UploadRetrySource {
+	source: string
+	file: File
+}
 
 interface UploadOperation {
 	id: number
@@ -18,6 +25,8 @@ interface UploadOperation {
 	status: number
 	uploaded: number
 	size: number
+	undo?: SessionCommand
+	retryUpload?: UploadRetrySource
 	canCancel: boolean
 }
 
@@ -97,7 +106,11 @@ function observeQueue(uploader: UploadSource) {
 			return
 		}
 		recorded.add(upload)
-		history.value = [snapshot(upload), ...history.value].slice(0, historyLimit)
+		const result = snapshot(upload)
+		if (result.batchEntry && (result.undo || result.retryUpload)) {
+			uploader.eta.dispatchEvent(new CustomEvent('upload-operation-receipt', { detail: { ...result.batchEntry, undo: result.undo, retryUpload: result.retryUpload } }))
+		}
+		history.value = [result, ...history.value].slice(0, historyLimit)
 	}
 
 	/**
@@ -109,14 +122,32 @@ function observeQueue(uploader: UploadSource) {
 			identity = { id: ++nextId, createdAt: upload.startTime || Date.now() }
 			identities.set(upload, identity)
 		}
+		const undo = createdUploadUndo(upload)
+		const retryUpload = upload.status === UploadStatus.FAILED && !isDirectory(upload) ? { source: upload.source, file: upload.file } : undefined
 		return {
 			...identity,
+			...(undo && { undo }),
+			...(retryUpload && { retryUpload }),
 			name: upload.file.name,
 			batchEntry: (upload as Upload & Pick<UploadOperation, 'batchEntry'>).batchEntry,
 			status: upload.status,
 			uploaded: upload.uploaded,
 			size: upload.size,
 			canCancel: canCancel(upload),
+		}
+	}
+}
+
+export function createdUploadUndo(upload: Upload): SessionCommand | undefined {
+	const response = upload.response
+	if (upload.status === UploadStatus.FINISHED && response?.status === 201) {
+		const destination = response.config?.headers?.Destination ?? response.config?.headers?.destination ?? response.config?.url
+		const rawId = String(response.headers?.['oc-fileid'] ?? '')
+		const fileId = Number(rawId.match(/^(\d+)(?:[a-z]|$)/i)?.[1])
+		const tag = response.headers?.['oc-etag'] ?? response.headers?.etag
+		const source = typeof destination === 'string' ? davResource(destination, null) : undefined
+		if (source?.startsWith('files/') && Number.isSafeInteger(fileId) && fileId > 0 && typeof tag === 'string' && /^"[^"\r\n]+"$/.test(tag)) {
+			return { operation: 'delete', entry: { source, fileId, sourceEtag: tag, requireTrash: true } }
 		}
 	}
 }

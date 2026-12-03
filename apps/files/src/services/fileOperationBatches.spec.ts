@@ -7,11 +7,13 @@ import type { FileOperationBatch } from './fileOperationBatches.ts'
 
 import { getCurrentUser } from '@nextcloud/auth'
 import axios from '@nextcloud/axios'
+import { loadState } from '@nextcloud/initial-state'
 import { showError, showWarning } from '@nextcloud/dialogs'
 import { getSharingToken } from '@nextcloud/sharing/public'
 import { beforeEach, expect, test, vi } from 'vitest'
 import { fileOperationEvents, runFileOperationBatch } from './fileOperationBatches.ts'
 
+vi.mock('@nextcloud/initial-state', () => ({ loadState: vi.fn(() => ({})) }))
 vi.mock('@nextcloud/auth', () => ({ getCurrentUser: vi.fn(() => ({ uid: 'test' })) }))
 vi.mock('@nextcloud/sharing/public', () => ({ getSharingToken: vi.fn(() => null) }))
 vi.mock('@nextcloud/axios', () => ({ default: { get: vi.fn(), post: vi.fn() } }))
@@ -30,6 +32,7 @@ const ocs = (data: object) => ({ data: { ocs: { data } } })
 
 beforeEach(() => {
 	vi.resetAllMocks()
+	vi.mocked(loadState).mockReturnValue({})
 	vi.mocked(getSharingToken).mockReturnValue(null)
 	vi.mocked(getCurrentUser).mockReturnValue({ uid: 'test' } as ReturnType<typeof getCurrentUser>)
 })
@@ -250,4 +253,25 @@ test('retains the action lock while a browser-only part of a batch is executing'
 	], direct, vi.fn(), { onServerAccepted })
 
 	expect(onServerAccepted).toHaveBeenCalledExactlyOnceWith()
+})
+
+test('keeps a signed inverse only for a confirmed synchronous operation', async () => {
+	vi.mocked(loadState).mockReturnValue({ operation_auto_open: false })
+	vi.mocked(axios.get).mockResolvedValue(ocs({ mode: 'client' }))
+	vi.mocked(axios.post).mockResolvedValue(ocs({ status: 'succeeded', receipt: 'opaque-receipt' }))
+	const direct = vi.fn()
+	const [result] = await runFileOperationBatch('delete', [{ source: root + 'test', fileId: 7, requireTrash: true }], direct, vi.fn())
+	expect(axios.post).toHaveBeenCalledWith(endpoint + '/session/execute', { operation: 'delete', entry: expect.objectContaining({ source: 'files/test/test', requireTrash: true, fileId: 7 }) })
+	expect(result).toMatchObject({ status: 'succeeded', mode: 'client', receipt: 'opaque-receipt' })
+	expect(direct).not.toHaveBeenCalled()
+})
+
+test('never retries a synchronous mutation when the browser loses its reply', async () => {
+	vi.mocked(loadState).mockReturnValue({ operation_auto_open: false })
+	vi.mocked(axios.get).mockResolvedValue(ocs({ mode: 'client' }))
+	vi.mocked(axios.post).mockRejectedValue(new Error('Connection interrupted'))
+	const direct = vi.fn()
+	const [result] = await runFileOperationBatch('delete', [{ source: root + 'test', fileId: 7 }], direct, vi.fn())
+	expect(result).toMatchObject({ status: 'uncertain', error: 'operation_result_uncertain' })
+	expect(direct).not.toHaveBeenCalled()
 })

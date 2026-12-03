@@ -16,12 +16,15 @@ import { logger } from '../logger.ts'
 type DeletedTrashEntry = { source: string, fileId: number }
 type TrashCleanupResult
 	= | { type: 'native-empty' }
+		| { type: 'refresh-trash' }
 		| { type: 'server-items', entries: DeletedTrashEntry[] }
 		| { type: 'unavailable' }
 
 type ServerTrashBatch = {
 	id: string
 	status: 'queued' | 'running' | 'completed'
+	total?: number
+	counts?: Record<string, number>
 	entries: Array<{ source: string, fileId: number | null, status: string }>
 }
 
@@ -34,10 +37,14 @@ export async function emptyTrash(): Promise<TrashCleanupResult> {
 	let snapshot: ServerTrashBatch
 	const requestId = crypto.randomUUID?.()
 		?? [...crypto.getRandomValues(new Uint8Array(16))].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+	const createdAt = Date.now()
+	const preparing = (status: 'running' | 'failed' | 'accepted') => window.dispatchEvent(new CustomEvent('files:trash-cleanup', { detail: { id: requestId, status, createdAt } }))
+	preparing('running')
 	try {
-		const { data } = await axios.post<OCSResponse<ServerTrashBatch>>(batchEndpoint() + '/empty-trash', { requestId })
+		const { data } = await axios.post<OCSResponse<ServerTrashBatch>>(batchEndpoint() + '/empty-trash', { requestId, compact: true })
 		snapshot = data.ocs.data
-		window.dispatchEvent(new Event('files:server-trash-updated'))
+		window.dispatchEvent(new CustomEvent('files:server-trash-updated', { detail: snapshot }))
+		preparing('accepted')
 	} catch (error) {
 		const response = (error as { response?: { status: number, data?: OCSResponse<{ code?: string }> } } | null)?.response
 		const code = response?.data?.ocs?.data?.code
@@ -51,6 +58,7 @@ export async function emptyTrash(): Promise<TrashCleanupResult> {
 		} else {
 			showError(t('files_trashbin', 'Could not confirm the trash cleanup status'))
 		}
+		preparing('failed')
 		logger.error('Could not schedule trash cleanup', { error })
 		return { type: 'unavailable' }
 	}
@@ -58,7 +66,7 @@ export async function emptyTrash(): Promise<TrashCleanupResult> {
 	const deleted = new Map<string, DeletedTrashEntry>()
 	try {
 		const url = batchEndpoint() + '/' + encodeURIComponent(snapshot.id)
-		if (snapshot.status !== 'completed' && snapshot.entries.length > 0) {
+		if (snapshot.status !== 'completed' && (snapshot.total ?? snapshot.entries.length) > 0) {
 			showInfo(t('files_trashbin', 'Emptying deleted files on the server'))
 		}
 		let consecutiveErrors = 0
@@ -68,12 +76,12 @@ export async function emptyTrash(): Promise<TrashCleanupResult> {
 					deleted.set(source, { source, fileId })
 				}
 			}
-			if (snapshot.status === 'completed' || snapshot.entries.length === 0) {
+			if (snapshot.status === 'completed' || (snapshot.total ?? snapshot.entries.length) === 0) {
 				break
 			}
 			await new Promise((resolve) => setTimeout(resolve, 1000))
 			try {
-				const { data } = await axios.get<OCSResponse<ServerTrashBatch>>(url)
+				const { data } = await axios.get<OCSResponse<ServerTrashBatch>>(url, { params: { compact: 1 } })
 				snapshot = data.ocs.data
 				consecutiveErrors = 0
 			} catch (error) {
@@ -82,9 +90,9 @@ export async function emptyTrash(): Promise<TrashCleanupResult> {
 				}
 			}
 		}
-		if (snapshot.entries.some(({ status }) => status === 'uncertain')) {
+		if (snapshot.counts?.uncertain || snapshot.entries.some(({ status }) => status === 'uncertain')) {
 			showError(t('files_trashbin', 'Could not confirm the trash cleanup status'))
-		} else if (snapshot.entries.some(({ status }) => status !== 'succeeded')) {
+		} else if (Object.entries(snapshot.counts ?? {}).some(([status, count]) => status !== 'succeeded' && count > 0) || snapshot.entries.some(({ status }) => status !== 'succeeded')) {
 			showError(t('files_trashbin', 'Some files could not be permanently deleted'))
 		} else {
 			showSuccess(t('files_trashbin', 'Files from the cleanup request have been permanently deleted'))
@@ -94,7 +102,9 @@ export async function emptyTrash(): Promise<TrashCleanupResult> {
 		logger.error('Could not confirm trash cleanup status', { error, batchId: snapshot?.id })
 	}
 	window.dispatchEvent(new Event('files:server-trash-updated'))
-	return { type: 'server-items', entries: [...deleted.values()] }
+	return snapshot.total !== undefined && !snapshot.entries.length
+		? { type: 'refresh-trash' }
+		: { type: 'server-items', entries: [...deleted.values()] }
 }
 
 /**

@@ -11,6 +11,8 @@ import * as capabilities from '@nextcloud/capabilities'
 import * as eventBus from '@nextcloud/event-bus'
 import { File, Folder, Permission } from '@nextcloud/files'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { getPinia } from '../store/index.ts'
+import { useUserConfigStore } from '../store/userconfig.ts'
 import { logger } from '../utils/logger.ts'
 import { action } from './deleteAction.ts'
 import { shouldAskForConfirmation } from './deleteUtils.ts'
@@ -306,10 +308,16 @@ describe('Delete action enabled tests', () => {
 })
 
 describe('Delete action execute tests', () => {
+	beforeEach(() => {
+		vi.spyOn(capabilities, 'getCapabilities').mockReturnValue({ files: { undelete: true } })
+		useUserConfigStore(getPinia()).userConfig.show_dialog_deletion = true
+		window.OC = { dialogs: { confirmDestructive: vi.fn((_a, _b, _c, resolve) => resolve(true)) } }
+	})
 	afterEach(() => {
 		vi.restoreAllMocks()
 	})
 	test('Delete action', async () => {
+		useUserConfigStore(getPinia()).userConfig.show_dialog_deletion = false
 		vi.spyOn(axios, 'delete')
 		vi.spyOn(eventBus, 'emit')
 
@@ -338,8 +346,7 @@ describe('Delete action execute tests', () => {
 	})
 
 	test('Delete action triggered by hotkey asks for confirmation', async () => {
-		// The confirmation dialog is disabled
-		expect(shouldAskForConfirmation()).toBe(false)
+		expect(shouldAskForConfirmation([], view)).toBe(true)
 
 		vi.spyOn(axios, 'delete')
 		vi.spyOn(eventBus, 'emit')
@@ -407,14 +414,15 @@ describe('Delete action execute tests', () => {
 		expect(eventBus.emit).toBeCalledTimes(0)
 	})
 
-	test('Delete action triggered from the menu does not ask for confirmation', async () => {
-		// The confirmation dialog is disabled
-		expect(shouldAskForConfirmation()).toBe(false)
+	test('A legacy delete asks for confirmation even with a personal skip preference', async () => {
+		useUserConfigStore(getPinia()).userConfig.show_dialog_deletion = false
+		expect(shouldAskForConfirmation([], view)).toBe(true)
+		expect(shouldAskForConfirmation([], trashbinView)).toBe(true)
 
 		vi.spyOn(axios, 'delete')
 		vi.spyOn(eventBus, 'emit')
 
-		const confirmMock = vi.fn()
+		const confirmMock = vi.fn((_a, _b, _c, resolve) => resolve(true))
 		window.OC = { dialogs: { confirmDestructive: confirmMock } }
 
 		const file = new File({
@@ -434,7 +442,7 @@ describe('Delete action execute tests', () => {
 			trigger: 'menu',
 		} as TriggeredActionContext)
 
-		expect(confirmMock).toBeCalledTimes(0)
+		expect(confirmMock).toBeCalledTimes(1)
 
 		expect(exec).toBe(true)
 		expect(axios.delete).toBeCalledTimes(1)
@@ -474,7 +482,7 @@ describe('Delete action execute tests', () => {
 			trigger,
 		} as TriggeredBatchActionContext)
 
-		expect(confirmMock).toBeCalledTimes(trigger === 'hotkey' ? 1 : 0)
+		expect(confirmMock).toBeCalledTimes(1)
 
 		expect(exec).toStrictEqual([true, true])
 		expect(axios.delete).toBeCalledTimes(2)
@@ -484,6 +492,12 @@ describe('Delete action execute tests', () => {
 		expect(eventBus.emit).toBeCalledTimes(2)
 		expect(eventBus.emit).toHaveBeenNthCalledWith(1, 'files:node:deleted', file1)
 		expect(eventBus.emit).toHaveBeenNthCalledWith(2, 'files:node:deleted', file2)
+	})
+
+	test('requires confirmation when the server cannot move an item to trash', () => {
+		useUserConfigStore(getPinia()).userConfig.show_dialog_deletion = false
+		vi.spyOn(capabilities, 'getCapabilities').mockReturnValue({ files: {} })
+		expect(shouldAskForConfirmation([], view)).toBe(true)
 	})
 
 	test('Delete action batch large set', async () => {
@@ -568,7 +582,7 @@ describe('Delete action execute tests', () => {
 	test('Delete action batch dialog enabled', async () => {
 		// Enable the confirmation dialog
 		eventBus.emit('files:config:updated', { key: 'show_dialog_deletion', value: true })
-		expect(shouldAskForConfirmation()).toBe(true)
+		expect(shouldAskForConfirmation([], view)).toBe(true)
 
 		vi.spyOn(axios, 'delete')
 		vi.spyOn(eventBus, 'emit')
