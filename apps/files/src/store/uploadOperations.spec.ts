@@ -2,9 +2,10 @@
  * SPDX-FileCopyrightText: 2026 Nextcloud GmbH and Nextcloud contributors
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
+import { generateRemoteUrl } from '@nextcloud/router'
 import { UploadStatus } from '@nextcloud/files/upload'
 import { expect, test } from 'vitest'
-import { observeUploadOperations, startUploadPreparation } from './uploadOperations.ts'
+import { createdUploadUndo, observeUploadOperations, startUploadPreparation } from './uploadOperations.ts'
 import { observeUploadBatches } from './uploadBatches.ts'
 import { uploaderFixture, uploadFixture } from './uploadTestFixtures.ts'
 
@@ -62,4 +63,22 @@ test('cancels the preparation without touching transfers being assembled', () =>
 	expect(preparation.signal.aborted).toBe(true)
 	preparation.finish()
 	expect(operations.isReading.value).toBe(false)
+})
+
+test('uses the DAV creation identity for undo and keeps the failed file for an explicit retry', () => {
+	const destination = new URL(generateRemoteUrl('dav') + '/files/test/new.txt', window.location.href).href
+	const upload = Object.assign(uploadFixture('new.txt'), {
+		file: new File(['test'], 'new.txt'),
+		creationReceipt: { destination, fileId: '00000042ocinstance', etag: '"created"' },
+	})
+	upload.status = UploadStatus.FINISHED
+	expect(createdUploadUndo(upload)).toEqual({ operation: 'delete', entry: { source: 'files/test/new.txt', fileId: 42, sourceEtag: '"created"', requireTrash: true } })
+	upload.creationReceipt.etag = 'W/"weak"'
+	expect(createdUploadUndo(upload)).toBeUndefined()
+	upload.status = UploadStatus.FAILED
+	const uploader = uploaderFixture()
+	const observer = observeUploadOperations(uploader)
+	uploader.dispatchEvent(new CustomEvent('uploadFinished', { detail: upload }))
+	expect(observer.recent.value[0]!.retryUpload?.file).toBe(upload.file)
+	expect(observer.recent.value[0]!.undo).toBeUndefined()
 })

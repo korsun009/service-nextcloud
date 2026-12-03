@@ -135,7 +135,7 @@ diff --git a/node_modules/@nextcloud/files/dist/upload/uploader/UploadFile.d.ts 
      constructor(destination: string, fileHandle: File | FileSystemFileEntry, options?: Partial<IUploadOptions>);
      get isChunked(): boolean;
 diff --git a/node_modules/@nextcloud/files/dist/upload/uploader/UploadFile.mjs b/node_modules/@nextcloud/files/dist/upload/uploader/UploadFile.mjs
-index 42f200a..07df3e3 100644
+index 42f200a..3aeec0d 100644
 --- a/node_modules/@nextcloud/files/dist/upload/uploader/UploadFile.mjs
 +++ b/node_modules/@nextcloud/files/dist/upload/uploader/UploadFile.mjs
 @@ -1,10 +1,8 @@
@@ -150,7 +150,7 @@ index 42f200a..07df3e3 100644
  import { getChunk, initChunkWorkspace, uploadData } from "../utils/upload.mjs";
  import { encodeUrl } from "../utils/url.mjs";
  import { Upload, UploadStatus } from "./Upload.mjs";
-@@ -16,21 +14,23 @@ class UploadFile extends Upload {
+@@ -16,21 +14,26 @@ class UploadFile extends Upload {
    #fileHandle;
    #file;
    source;
@@ -164,9 +164,12 @@ index 42f200a..07df3e3 100644
 +    return this.#file;
 +  }
 +  #rememberCreation(response, destination) {
++    if (response?.status !== 201 || !response.headers) {
++      return;
++    }
 +    const fileId = response.headers["oc-fileid"];
 +    const etag = response.headers["oc-etag"] ?? response.headers.etag;
-+    if (response.status === 201 && typeof fileId === "string" && typeof etag === "string") {
++    if (typeof fileId === "string" && typeof etag === "string") {
 +      this.creationReceipt = { destination, fileId, etag };
 +    }
 +  }
@@ -183,7 +186,7 @@ index 42f200a..07df3e3 100644
    }
    get isChunked() {
      const maxChunkSize = getMaxChunksSize("size" in this.#fileHandle ? this.#fileHandle.size : void 0);
-@@ -41,43 +41,34 @@ class UploadFile extends Upload {
+@@ -41,43 +44,34 @@ class UploadFile extends Upload {
        throw new Error("Upload already started");
      }
      this.startTime = Date.now();
@@ -239,7 +242,7 @@ index 42f200a..07df3e3 100644
    }
    /**
     * Internal implementation of the upload process for chunked uploads.
-@@ -87,95 +78,81 @@ class UploadFile extends Upload {
+@@ -87,95 +81,81 @@ class UploadFile extends Upload {
    async #uploadChunked(queue) {
      this.status = UploadStatus.UPLOADING;
      const destination = encodeUrl(this.source);
@@ -916,15 +919,6 @@ diff --git a/node_modules/@nextcloud/files/dist/upload/utils/upload.d.ts b/node_
 diff --git a/node_modules/@nextcloud/files/dist/upload/utils/upload.mjs b/node_modules/@nextcloud/files/dist/upload/utils/upload.mjs
 --- a/node_modules/@nextcloud/files/dist/upload/utils/upload.mjs
 +++ b/node_modules/@nextcloud/files/dist/upload/utils/upload.mjs
-@@ -3,7 +3,7 @@
- import { join } from "@nextcloud/paths";
- import { generateRemoteUrl, getRootUrl } from "@nextcloud/router";
- import { getSharingToken } from "@nextcloud/sharing/public";
--import axiosRetry, { exponentialDelay, isNetworkOrIdempotentRequestError } from "axios-retry";
-+import axiosRetry, { isNetworkOrIdempotentRequestError, exponentialDelay } from "axios-retry";
- import logger from "../../utils/logger.mjs";
- /*!
-  * SPDX-FileCopyrightText: 2022 Nextcloud GmbH and Nextcloud contributors
 @@ -61,7 +61,7 @@
    }
    return Promise.resolve(new Blob([file.slice(start, Math.min(start + length, file.size))], { type: "application/octet-stream" }));

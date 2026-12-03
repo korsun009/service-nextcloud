@@ -9,10 +9,11 @@ import { getCurrentUser } from '@nextcloud/auth'
 import { showError } from '@nextcloud/dialogs'
 import { t } from '@nextcloud/l10n'
 import { encodePath } from '@nextcloud/paths'
+import type { IUpload } from '@nextcloud/files/upload'
+
 import { getUploader, Uploader } from '@nextcloud/files/upload'
-import { uploadState } from '../store/uploadOperations.ts'
 import { createUploadBatch } from '../store/uploadBatches.ts'
-import { createdUploadUndo } from '../store/uploadOperations.ts'
+import { createdUploadUndo, uploadState } from '../store/uploadOperations.ts'
 import { davResource, supportsSessionReceipts } from './fileOperationBatches.ts'
 
 export async function retryUploadedFiles(entries: ActivityEntry[]) {
@@ -62,7 +63,18 @@ export async function retryUploadedFiles(entries: ActivityEntry[]) {
 				}
 				const split = input.source.lastIndexOf('/')
 				current = new AbortController()
-				const upload = await uploader.upload(input.source.slice(split + 1), input.file, { root: input.source.slice(0, split), signal: current.signal })
+				const report = ({ detail }: CustomEvent<IUpload>) => {
+					batch.entry({ ...item, status: uploadState[detail.status], uploaded: detail.uploadedBytes })
+				}
+				uploader.addEventListener('uploadStarted', report)
+				uploader.addEventListener('uploadProgress', report)
+				let upload: IUpload
+				try {
+					upload = await uploader.upload(input.source.slice(split + 1), input.file, { root: input.source.slice(0, split), signal: current.signal })
+				} finally {
+					uploader.removeEventListener('uploadStarted', report)
+					uploader.removeEventListener('uploadProgress', report)
+				}
 				batch.entry({ ...item, status: uploadState[upload.status], uploaded: upload.uploadedBytes })
 				const undo = createdUploadUndo(upload)
 				if (undo) {
