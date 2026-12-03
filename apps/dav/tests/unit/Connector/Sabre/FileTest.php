@@ -342,7 +342,7 @@ class FileTest extends TestCase {
 		$view->file_put_contents('/existing.txt', 'original');
 		$request = new Request([
 			'method' => 'PUT',
-			'server' => ['HTTP_X_NC_CREATE_ONLY' => '1'],
+			'server' => ['HTTP_X_NC_CREATE_ONLY' => '1', 'HTTP_DESTINATION' => 'https://example.invalid/synthetic-target'],
 		], $this->requestId, $this->config, null);
 
 		try {
@@ -352,6 +352,26 @@ class FileTest extends TestCase {
 			$this->assertSame('original', $view->file_get_contents('/existing.txt'));
 		} finally {
 			$view->unlockFile('/existing.txt', ILockingProvider::LOCK_SHARED);
+		}
+	}
+
+	public function testCreateOnlyRequiresFileLocking(): void {
+		$config = Server::get(IConfig::class);
+		$before = $config->getSystemValue('filelocking.enabled', null);
+		$config->setSystemValue('filelocking.enabled', false);
+		try {
+			$request = new Request(['method' => 'PUT', 'server' => ['HTTP_X_NC_CREATE_ONLY' => '1']], $this->requestId, $this->config, null);
+			$this->doPut('/new.txt', request: $request);
+			$this->fail('A create-only PUT without transactional locking must be refused');
+		} catch (\Sabre\DAV\Exception\PreconditionFailed) {
+			$this->assertFalse(Filesystem::getView()->file_exists('/new.txt'));
+		} finally {
+			Filesystem::getView()->unlockFile('/new.txt', ILockingProvider::LOCK_SHARED);
+			if ($before === null) {
+				$config->deleteSystemValue('filelocking.enabled');
+			} else {
+				$config->setSystemValue('filelocking.enabled', $before);
+			}
 		}
 	}
 
