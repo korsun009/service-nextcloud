@@ -18,6 +18,10 @@ const initialUserConfig = loadState<UserConfig>('files', 'config', {
 	default_view: 'files',
 	folder_tree: true,
 	grid_view: false,
+	operation_auto_open: false,
+	operation_auto_open_default: false,
+	show_dialog_deletion_default: true,
+	trash_available: false,
 	operations_beta: false,
 	operations_beta_default: false,
 	select_on_click: false,
@@ -28,11 +32,22 @@ const initialUserConfig = loadState<UserConfig>('files', 'config', {
 	sort_favorites_first: true,
 	sort_folders_first: true,
 
-	show_dialog_deletion: false,
+	show_dialog_deletion: true,
 	show_dialog_file_extension: true,
 })
 
-type InterfaceSettings = Pick<UserConfig, 'select_on_click' | 'select_on_click_default' | 'operations_beta' | 'operations_beta_default'>
+const interfaceKeys = [
+	'select_on_click',
+	'select_on_click_default',
+	'operations_beta',
+	'operations_beta_default',
+	'operation_auto_open',
+	'operation_auto_open_default',
+	'show_dialog_deletion',
+	'show_dialog_deletion_default',
+	'trash_available',
+] as const
+type InterfaceSettings = Pick<UserConfig, typeof interfaceKeys[number]>
 
 export const useUserConfigStore = defineStore('userconfig', () => {
 	const userConfig = ref<UserConfig>({ ...initialUserConfig })
@@ -56,10 +71,11 @@ export const useUserConfigStore = defineStore('userconfig', () => {
 		}
 
 		const { data } = await axios.get<{ data: InterfaceSettings }>(generateUrl('/apps/files/api/v1/configs'))
-		userConfig.value.select_on_click = data.data.select_on_click
-		userConfig.value.select_on_click_default = data.data.select_on_click_default
-		userConfig.value.operations_beta = data.data.operations_beta
-		userConfig.value.operations_beta_default = data.data.operations_beta_default
+		for (const key of interfaceKeys) {
+			if (typeof data.data[key] === 'boolean') {
+				onUpdate(key, data.data[key])
+			}
+		}
 	}
 
 	/**

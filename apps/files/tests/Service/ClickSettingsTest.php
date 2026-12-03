@@ -47,7 +47,7 @@ class ClickSettingsTest extends TestCase {
 				&& $app === 'files' && $key === 'select_on_click' && $personal !== null ? $personal : $fallback,
 		);
 		$operationDisplaySettings = new OperationDisplaySettings($this->createStub(IAppConfig::class), $this->createStub(IUserConfig::class));
-		$userConfig = new UserConfig($config, $session, $clickSettings, $operationDisplaySettings);
+		$userConfig = new UserConfig($config, $session, $clickSettings, $operationDisplaySettings, $this->createStub(\OCP\App\IAppManager::class));
 
 		$result = $userConfig->getConfigs();
 		$this->assertSame($expected, $result['select_on_click']);

@@ -57,6 +57,10 @@ export interface UserConfig {
 	default_view: 'files' | 'personal'
 	folder_tree: boolean
 	grid_view: boolean
+	operation_auto_open: boolean
+	operation_auto_open_default: boolean
+	show_dialog_deletion_default: boolean
+	trash_available: boolean
 	operations_beta: boolean
 	operations_beta_default: boolean
 	select_on_click: boolean

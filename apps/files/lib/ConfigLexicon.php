@@ -81,6 +81,8 @@ class ConfigLexicon implements ILexicon {
 				definition: 'Whether to enable local client integration',
 				lazy: false,
 			),
+			new Entry('operation_auto_open_default', ValueType::BOOL, defaultRaw: false, definition: 'Open active file operations automatically by default'),
+			new Entry('show_dialog_deletion_default', ValueType::BOOL, defaultRaw: true, definition: 'Ask before moving files to the trash by default'),
 			new Entry(
 				OperationDisplaySettings::DEFAULT_KEY,
 				ValueType::BOOL,
@@ -99,6 +101,8 @@ class ConfigLexicon implements ILexicon {
 	#[\Override]
 	public function getUserConfigs(): array {
 		return [
+			new Entry('operation_auto_open', ValueType::STRING, definition: 'Open active file operations automatically (1 or 0)'),
+			new Entry('show_dialog_deletion', ValueType::STRING, definition: 'Ask before moving files to the trash (1 or 0)'),
 			new Entry(
 				OperationDisplaySettings::PERSONAL_KEY,
 				ValueType::STRING,

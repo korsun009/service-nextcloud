@@ -53,6 +53,10 @@ class AdminSettings implements ISettings {
 		]);
 
 		$this->initialState->provideInitialState('defaultSelectOnClick', $this->clickSettings->getDefault());
+		foreach (array_keys(OperationDisplaySettings::BEHAVIOUR) as $key) {
+			$this->initialState->provideInitialState($key . '_default', $this->operationDisplaySettings->getBehaviourDefault($key));
+		}
+		$this->initialState->provideInitialState('trash_available', \OCP\Server::get(\OCP\App\IAppManager::class)->isEnabledForAnyone('files_trashbin'));
 		$this->initialState->provideInitialState('defaultOperationsBeta', $this->operationDisplaySettings->getDefault());
 		$this->initialState->provideInitialState('operationExecutionMode', $this->fileOperationExecutionSettings->getMode());
 
