@@ -116,6 +116,7 @@ class ComposerStaticInitFiles
         'OCA\\Files\\Migration\\Version30005Date20261203000100' => __DIR__ . '/..' . '/../lib/Migration/Version30005Date20261203000100.php',
         'OCA\\Files\\Migration\\Version30006Date20261203050000' => __DIR__ . '/..' . '/../lib/Migration/Version30006Date20261203050000.php',
         'OCA\\Files\\Migration\\Version30006Date20261203050100' => __DIR__ . '/..' . '/../lib/Migration/Version30006Date20261203050100.php',
+        'OCA\\Files\\Migration\\Version30006Date20261203050200' => __DIR__ . '/..' . '/../lib/Migration/Version30006Date20261203050200.php',
         'OCA\\Files\\Notification\\Notifier' => __DIR__ . '/..' . '/../lib/Notification/Notifier.php',
         'OCA\\Files\\PublicCapabilities' => __DIR__ . '/..' . '/../lib/PublicCapabilities.php',
         'OCA\\Files\\ResponseDefinitions' => __DIR__ . '/..' . '/../lib/ResponseDefinitions.php',

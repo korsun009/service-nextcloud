@@ -37,16 +37,29 @@ class FileOperationQueue {
 		return $this->one($qb);
 	}
 
+	/** A fresh installation can have the table before the data migration has seeded its row. */
+	private function hasAdmissionRow(): bool {
+		$probe = $this->db->getQueryBuilder();
+		$probe->select('id')->from('files_op_admission')->where($this->eq($probe, 'id', 1));
+		return $this->one($probe) !== null;
+	}
+
 	public function enqueue(string $owner, string $requestId, string $operation, string $payloadHash, array $entries, ?array $publicContext = null, bool $compactReceipt = false, bool $fullHistory = false): string {
 		$id = bin2hex(random_bytes(16));
 		$now = $this->time->getTime();
+		if (!$this->hasAdmissionRow()) {
+			// Seed before taking the exclusive lock. Concurrent first requests may both observe an empty table.
+			$this->db->insertIgnoreConflict('files_op_admission', ['id' => 1]);
+		}
 		try {
 			$this->transaction(function () use ($id, $owner, $requestId, $operation, $payloadHash, $entries, $now, $publicContext, $compactReceipt, $fullHistory): void {
 				// Serialise enqueue decisions across request owners, including shared mounts.
 				$lock = $this->db->getQueryBuilder()->update('files_op_admission');
-				$lock->set('id', $lock->createNamedParameter(1, IQueryBuilder::PARAM_INT))
+				$lock->set('lock_token', $lock->createNamedParameter($id))
 					->where($this->eq($lock, 'id', 1));
-				$lock->executeStatement();
+				if ($lock->executeStatement() !== 1) {
+					throw new \RuntimeException('File operation admission lock is unavailable');
+				}
 				$occupied = $this->activeReservations();
 				$batch = [
 					'id' => $id,
@@ -130,6 +143,9 @@ class FileOperationQueue {
 		if ($batch === null) {
 			return null;
 		}
+		if ($batch['state'] === 'completed' && $batch['packed_result'] !== null) {
+			return $this->packedBatch($batch, $compact);
+		}
 		$items = $this->db->getQueryBuilder();
 		if ($compact) {
 			$items->select('state')->addSelect($items->func()->count('*', 'item_count'))->from(self::ITEMS)
@@ -138,25 +154,63 @@ class FileOperationQueue {
 			foreach ($this->all($items) as $row) {
 				$counts[$row['state']] = (int)$row['item_count'];
 			}
+			if ($counts === [] && (int)$batch['entry_count'] > 0) {
+				return $this->afterItemRemoval($owner, $id, $public, $compact);
+			}
 			return $this->presentBatch($batch) + ['entries' => [], 'counts' => $counts];
 		}
 		$items->select('*')->from(self::ITEMS)->where($this->eq($items, 'batch_id', $id))->orderBy('ordinal', 'ASC');
-		return $this->presentBatch($batch) + ['entries' => array_map($this->presentEntry(...), $this->all($items))];
+		$rows = $this->all($items);
+		if ($rows === [] && (int)$batch['entry_count'] > 0) {
+			return $this->afterItemRemoval($owner, $id, $public, $compact);
+		}
+		return $this->presentBatch($batch) + ['entries' => array_map($this->presentEntry(...), $rows)];
+	}
+
+	/** Clearing can commit after the header is read and before the entries are read. */
+	private function afterItemRemoval(string $owner, string $id, bool $public, bool $compact): ?array {
+		$q = $this->db->getQueryBuilder();
+		$q->select('*')->from(self::BATCHES)->where($this->eq($q, 'id', $id))
+			->andWhere($this->eq($q, 'owner', $owner))->andWhere($this->publicScope($q, $public));
+		$batch = $this->one($q);
+		if ($batch === null || $batch['packed_result'] === null || $batch['state'] !== 'completed') {
+			return null;
+		}
+		return $this->packedBatch($batch, $compact);
+	}
+
+	private function packedBatch(array $batch, bool $compact): array {
+		$page = $this->unpackResult($batch['packed_result'], -1, $compact ? 0 : (int)$batch['entry_count']);
+		return $this->presentBatch($batch) + ($compact ? ['entries' => [], 'counts' => $page['counts']] : ['entries' => $page['entries']]);
 	}
 
 	public function entryPage(string $owner, string $id, int $after, int $limit): ?array {
 		$query = $this->db->getQueryBuilder();
-		$query->select('id')->from(self::BATCHES)
+		$query->select('state', 'packed_result')->from(self::BATCHES)
 			->where($this->eq($query, 'id', $id))->andWhere($this->eq($query, 'owner', $owner))
 			->andWhere($this->publicScope($query, false));
-		if ($this->one($query) === null) {
+		if (($batch = $this->one($query)) === null) {
 			return null;
+		}
+		if ($batch['state'] === 'completed' && $batch['packed_result'] !== null) {
+			$page = $this->unpackResult($batch['packed_result'], $after, $limit);
+			return ['entries' => $page['entries'], 'nextAfter' => $page['nextAfter']];
 		}
 		$items = $this->db->getQueryBuilder();
 		$items->select('*')->from(self::ITEMS)->where($this->eq($items, 'batch_id', $id))
 			->andWhere($items->expr()->gt('ordinal', $items->createNamedParameter($after, IQueryBuilder::PARAM_INT)))
 			->orderBy('ordinal', 'ASC')->setMaxResults($limit + 1);
 		$rows = $this->all($items);
+		if ($rows === []) {
+			$current = $this->one($query);
+			if ($current === null) {
+				return null;
+			}
+			if ($current['state'] === 'completed' && $current['packed_result'] !== null) {
+				$page = $this->unpackResult($current['packed_result'], $after, $limit);
+				return ['entries' => $page['entries'], 'nextAfter' => $page['nextAfter']];
+			}
+		}
 		$more = count($rows) > $limit;
 		if ($more) {
 			array_pop($rows);
@@ -320,6 +374,10 @@ class FileOperationQueue {
 				}
 				if ($native) {
 					$hide = $this->db->getQueryBuilder()->update(self::BATCHES);
+					if ($batch['full_history']) {
+						// Marker for deferred packing when the current item is still executing.
+						$hide->set('packed_result', $hide->createNamedParameter('[]'));
+					}
 					$hide->set('compact_receipt', $hide->createNamedParameter(true, IQueryBuilder::PARAM_BOOL))
 						->set('full_history', $hide->createNamedParameter(false, IQueryBuilder::PARAM_BOOL))
 						->where($this->eq($hide, 'id', $id))->executeStatement();
@@ -513,20 +571,81 @@ class FileOperationQueue {
 
 	private function compactClientResult(string $id): void {
 		$select = $this->db->getQueryBuilder();
-		$select->select('id')->from(self::BATCHES)->where($this->eq($select, 'id', $id))
+		$select->select('id', 'packed_result', 'entry_count')->from(self::BATCHES)->where($this->eq($select, 'id', $id))
 			->andWhere($select->expr()->isNull('public_context'))
 			->andWhere($select->expr()->eq('full_history', $select->createNamedParameter(false, IQueryBuilder::PARAM_BOOL)))
 			->andWhere($select->expr()->orX(
 				$select->expr()->like('request_id', $select->createNamedParameter('dav:%')),
 				$select->expr()->eq('compact_receipt', $select->createNamedParameter(true, IQueryBuilder::PARAM_BOOL)),
 			));
-		if ($this->one($select) === null) {
+		if (($batch = $this->one($select)) === null) {
+			return;
+		}
+		if ($batch['packed_result'] !== null) {
+			if ($batch['packed_result'] === '[]') {
+				$this->packResult($id, (int)$batch['entry_count']);
+			}
 			return;
 		}
 		$update = $this->db->getQueryBuilder()->update(self::ITEMS);
 		$update->set('payload', $update->createNamedParameter('{"source":""}'))
 			->set('reservations', $update->createNamedParameter(null))
 			->where($this->eq($update, 'batch_id', $id))->executeStatement();
+	}
+
+	/** Store runs of identical outcomes, excluding file paths and storage credentials. */
+	private function packResult(string $id, int $total): void {
+		$items = $this->db->getQueryBuilder();
+		$items->select('ordinal', 'state', 'error', 'started_at', 'completed_at')->from(self::ITEMS)
+			->where($this->eq($items, 'batch_id', $id))->orderBy('ordinal', 'ASC');
+		$result = $items->executeQuery();
+		$runs = [];
+		$previous = null;
+		$count = 0;
+		try {
+			while (($row = $result->fetchNumeric()) !== false) {
+				[$ordinal, $state, $error, $start, $end] = $row;
+				if ((int)$ordinal !== $count++ || !in_array($state, self::TERMINAL_RESULT, true)) {
+					throw new \RuntimeException('Incomplete file operation receipt');
+				}
+				$outcome = [$state, $error, $start === null ? null : (int)$start, $end === null ? null : (int)$end];
+				if ($previous === $outcome) {
+					$runs[array_key_last($runs)][0]++;
+				} else {
+					$runs[] = [1, ...$outcome];
+					$previous = $outcome;
+				}
+			}
+		} finally {
+			$result->closeCursor();
+		}
+		if ($count !== $total) {
+			throw new \RuntimeException('Incomplete file operation receipt');
+		}
+		$save = $this->db->getQueryBuilder();
+		$save->update(self::BATCHES)->set('packed_result', $save->createNamedParameter(json_encode($runs, JSON_THROW_ON_ERROR)))
+			->where($this->eq($save, 'id', $id))->executeStatement();
+		$drop = $this->db->getQueryBuilder();
+		$drop->delete(self::ITEMS)->where($this->eq($drop, 'batch_id', $id))->executeStatement();
+	}
+
+	private function unpackResult(string $packed, int $after, int $limit): array {
+		$entries = [];
+		$counts = [];
+		$first = 0;
+		foreach (json_decode($packed, true, flags: JSON_THROW_ON_ERROR) as [$count, $status, $error, $start, $end]) {
+			$counts[$status] = ($counts[$status] ?? 0) + $count;
+			$next = $first + $count;
+			for ($ordinal = max($first, $after + 1); $ordinal < $next && count($entries) < $limit; $ordinal++) {
+				$entries[] = [
+					'ordinal' => $ordinal, 'source' => '', 'destination' => null, 'fileId' => null, 'overwrite' => false,
+					'status' => $status, 'error' => $error, 'startedAt' => $start, 'completedAt' => $end,
+				];
+			}
+			$first = $next;
+		}
+		$last = $entries === [] ? null : end($entries)['ordinal'];
+		return ['entries' => $entries, 'counts' => $counts, 'nextAfter' => $last !== null && $last + 1 < $first ? $last : null];
 	}
 
 	public function recoverAndPrune(): void {
