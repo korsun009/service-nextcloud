@@ -15,7 +15,7 @@ The review candidate is `48c157fe1a3`, based on `9f28d1e4232`. The five-commit s
 | Full Vite build | The Windows retry transformed 4,785 modules. Node.js exhausted the 3 GiB heap during chunk rendering. |
 | Focused Vite with production output settings | All eight Files and Trashbin entry points transformed, totaling 2,885 modules. Node.js exhausted the 2.5 GiB heap during chunk rendering. |
 | Focused Vite without source maps or minification | The first retry reached chunk rendering and exhausted the 3 GiB heap. The Windows license helper had a second drive-root recursion issue. |
-| Focused Vite with both Windows fixes | The Vite stage built all eight Files and Trashbin entry points with source maps and minification disabled. It emitted 174 files, including 63 license sidecars. All eight entry scripts passed `node --check`. |
+| Focused Vite with both Windows fixes | The direct Vite command exited 0 in 14.38 seconds and built all eight Files and Trashbin entry points with source maps and minification disabled. It emitted 174 files, including 63 license sidecars. All eight entry scripts passed `node --check`. |
 | Storage fixture helpers | `python -B -m unittest discover -s apps/files/tests/integration -p test_storage_matrix.py -v` passed all 3 tests. The tests cover journal completeness and retaining files when the operation result is uncertain or the fixture identity cannot be verified. |
 
 The wider PHPUnit suite and browser acceptance remain pending.
@@ -26,7 +26,7 @@ The focused PHPUnit run used `FileOperationExecutionSettingsTest.php`, `FileOper
 
 The upstream base and candidate both use `@nextcloud/vite-config` 2.5.4. On Windows, `findAppinfo()` can hang before compilation because resolving a drive root's parent returns the same root. During bundle generation, the REUSE license helper can recurse into the same drive root because Vite module paths use forward slashes while the current working directory uses backslashes. The local build check temporarily added drive-root guards and normalized the license helper's stop-path comparison. These adjustments are outside the patch under review.
 
-The focused configuration imports the repository's Vite configuration and selects the `files-` and `files_trashbin-` inputs. It uses a fresh output directory and omits the repository-wide PWA and output-cleanup plugins. The outer npm lifecycle entered its POSIX `postbuild` hook after Vite emitted the assets, and Windows `cmd.exe` could not launch that hook. Full package generation remains pending.
+The focused configuration imports the repository's Vite configuration and selects the `files-` and `files_trashbin-` inputs. It uses a fresh output directory and omits the repository-wide PWA and output-cleanup plugins. The direct invocation was `node node_modules/vite/bin/vite.js build --config .server-pr-vite-direct.config.mjs`, with both temporary guards applied and a 3 GiB heap limit. Both installed helper files were restored and their hashes verified after the run. The separate npm lifecycle attempt entered its POSIX `postbuild` hook after Vite emitted the assets, and Windows `cmd.exe` could not launch that hook. Full package generation remains pending.
 
 ## Review scope
 
