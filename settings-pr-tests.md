@@ -21,7 +21,7 @@ Both changed PHP files passed syntax checks on PHP 8.4. The initialization calls
 | Russian | Core main → Settings main → Russian catalog | Core main → Russian catalog → Settings main |
 | English | Core main → Settings main → English catalog | Core main → English catalog → Settings main |
 
-Both candidate runs produced exactly one Settings catalog. This check runs the asset-ordering code in isolation. The corresponding browser check on this revision remains pending.
+Both candidate runs produced exactly one Settings catalog. This check runs the asset-ordering code in isolation. On a separate disposable instance of this exact candidate, the browser verification opened Personal settings from the profile menu in Chrome. The resulting document contained one Russian Settings catalog, before the Settings entry point. The administration route was not part of this browser run.
 
 ## Prior evidence
 

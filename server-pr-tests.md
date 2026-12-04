@@ -18,7 +18,15 @@ The review candidate is `48c157fe1a3`, based on `9f28d1e4232`. The five-commit s
 | Focused Vite with both Windows fixes | The direct Vite command exited 0 in 14.38 seconds and built all eight Files and Trashbin entry points with source maps and minification disabled. It emitted 174 files, including 63 license sidecars. All eight entry scripts passed `node --check`. |
 | Storage fixture helpers | `python -B -m unittest discover -s apps/files/tests/integration -p test_storage_matrix.py -v` passed all 3 tests. The tests cover journal completeness and retaining files when the operation result is uncertain or the fixture identity cannot be verified. |
 
-The wider PHPUnit suite and browser acceptance remain pending.
+The wider PHPUnit suite remains pending.
+
+## Live candidate checks
+
+A disposable Nextcloud 36.0.0 dev instance used the candidate source, its third-party dependency revision, SQLite, and the eight rebuilt Files and Trashbin assets. Other unchanged bundles came from the tracked upstream assets.
+
+- Browser: opened Files from the app menu, enabled the beta operation display, selected a test file and renamed it with F2. The new name appeared, the prior selection cleared, and the operation appeared in the panel. WebDAV confirmed that the old path returned 404 and the new path had the original contents.
+- WebDAV: the capability response advertised the queue while server execution was enabled. A legacy COPY returned its final result in the initiating request. An opt-in MOVE returned 202, the worker completed the job, and the old path no longer existed. The file contents at the destination matched the source.
+- This run covers the two live paths above. Full production package generation and broader live acceptance of the candidate remain pending.
 
 To select the changed Vitest suites from the candidate, use `git diff --name-only 9f28d1e4232 HEAD -- ':(glob)apps/**/*.spec.ts'` and pass those paths to `npm test -- --pool=vmThreads --maxWorkers=1`. The list contains 26 suites. The default fork pool stalled during worker startup on Windows. The first `threads` run across the list had 173 passing tests, one outdated assertion, and one suite that timed out during worker startup. An experiment with file isolation disabled caused mock state to leak between suites. The verification kept file isolation enabled. Use `npm run build` for the production frontend build.
 

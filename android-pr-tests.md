@@ -10,7 +10,7 @@ The Android contribution is based on Nextcloud Android `master` at `34af7e1170`.
 | Localized resources | The three changed Android resources are the Files layout, drawer menu and default strings. |
 | `DavOperationQueueTest` | Passed on `5c3a0454c8` in the app's Gradle test task. The XML report recorded 36 tests with zero failures, errors or skips. |
 | `assembleGenericDebug` | Passed on `5c3a0454c8` with Gradle 9.9.3 and JDK 21. `apksigner` verified the APK's v2 signature. |
-| Device and server integration | Pending for the contribution build. |
+| Device and server integration | Installed the exact APK on a clean API 36 emulator. The app opened and reached the browser handoff for sign-in to the live candidate server. Granting access, file mutations, and physical-device acceptance remain pending for this build. |
 
 ```sh
 ./gradlew :app:testGenericDebugUnitTest --tests com.owncloud.android.operations.DavOperationQueueTest :app:assembleGenericDebug
