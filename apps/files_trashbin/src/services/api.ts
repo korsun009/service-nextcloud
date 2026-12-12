@@ -46,9 +46,10 @@ export async function emptyTrash(): Promise<TrashCleanupResult> {
 		window.dispatchEvent(new CustomEvent('files:server-trash-updated', { detail: snapshot }))
 		preparing('accepted')
 	} catch (error) {
-		const response = (error as { response?: { status: number, data?: OCSResponse<{ code?: string }> } } | null)?.response
-		const code = response?.data?.ocs?.data?.code
-		if (response?.status === 409 && code === 'client_mode') {
+		const response = (error as { response?: { status: number, data?: OCSResponse<{ code?: string, reason?: string }> } } | null)?.response
+		const { code, reason } = response?.data?.ocs?.data ?? {}
+		if (response?.status === 409 && (code === 'client_mode'
+			|| (code === 'requires_client_session' && reason === 'trash_snapshot_unavailable'))) {
 			return emptyTrashInBrowser(requestId)
 		}
 		if (response?.status === 409 && code === 'requires_client_session') {

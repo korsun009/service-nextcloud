@@ -21,7 +21,6 @@ use OCA\Files_Trashbin\Service\ConfigService;
 use OCA\Files_Trashbin\Trash\ITrashManager;
 use OCA\Files_Trashbin\Trash\LegacyTrashBackend;
 use OCA\Files_Trashbin\Trash\TrashItem;
-use OCA\Files_Trashbin\Trashbin;
 use OCP\App\IAppManager;
 use OCP\AppFramework\Http;
 use OCP\AppFramework\Http\Attribute\NoAdminRequired;
@@ -97,23 +96,30 @@ class FileOperationTrashController extends OCSController {
 			if (!$item->isRootItem()) {
 				continue;
 			}
-			$isLegacy = $item instanceof TrashItem && $item->getTrashBackend() instanceof LegacyTrashBackend;
-			$name = $isLegacy ? ltrim($item->getTrashPath(), '/') : Trashbin::getTrashFilename($item->getName(), $item->getDeletedTime());
-			$source = $root . rawurlencode($name);
-			$fileId = $item->getId();
-			$recordId = $isLegacy && $fileId > 0 ? $item->getTrashRecordId() : null;
-			$entry = ['source' => $source, 'fileId' => $fileId > 0 ? $fileId : null, 'trashRecordId' => $recordId];
-			if ($recordId !== null) {
-				try {
-					$entries[] = $this->executor->validate($owner, 'delete', $entry);
-					continue;
-				} catch (FileOperationRequiresClientSession) {
-					return new DataResponse(['code' => 'requires_client_session'], Http::STATUS_CONFLICT);
-				} catch (InvalidArgumentException) {
-					$entry['trashRecordId'] = null;
-				}
+			// A file ID and DAV path do not identify a trash generation across backends.
+			if (!$item instanceof TrashItem || !$item->getTrashBackend() instanceof LegacyTrashBackend) {
+				return $this->snapshotUnavailable();
 			}
-			$entries[] = $entry;
+			$fileId = $item->getId();
+			$recordId = $item->getTrashRecordId();
+			if ($fileId <= 0 || $recordId <= 0) {
+				return $this->snapshotUnavailable();
+			}
+			$entries[] = [
+				'source' => $root . rawurlencode(ltrim($item->getTrashPath(), '/')),
+				'fileId' => $fileId,
+				'trashRecordId' => $recordId,
+			];
+		}
+
+		try {
+			foreach ($entries as $index => $entry) {
+				$entries[$index] = $this->executor->validate($owner, 'delete', $entry);
+			}
+		} catch (FileOperationRequiresClientSession) {
+			return new DataResponse(['code' => 'requires_client_session'], Http::STATUS_CONFLICT);
+		} catch (InvalidArgumentException) {
+			return $this->snapshotUnavailable();
 		}
 
 		try {
@@ -127,6 +133,13 @@ class FileOperationTrashController extends OCSController {
 			$this->logger->error('Could not notify the file-operation worker', ['batchId' => $id, 'exception' => $error]);
 		}
 		return $this->accepted($owner, $id, $compact);
+	}
+
+	private function snapshotUnavailable(): DataResponse {
+		return new DataResponse([
+			'code' => 'requires_client_session',
+			'reason' => 'trash_snapshot_unavailable',
+		], Http::STATUS_CONFLICT);
 	}
 
 	private function accepted(string $owner, string $id, bool $compact): DataResponse {

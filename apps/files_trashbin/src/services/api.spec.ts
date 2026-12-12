@@ -85,6 +85,27 @@ describe('files_trashbin: API - emptyTrash', () => {
 		expect(ncDialogs.showError).toHaveBeenCalledWith('This trash cannot be emptied in server mode')
 	})
 
+	it('empties the whole trash through DAV after an explicit snapshot rejection', async () => {
+		axiosMock.post.mockRejectedValueOnce(rejection('requires_client_session', 'trash_snapshot_unavailable'))
+		axiosMock.delete.mockResolvedValueOnce({ status: 204 })
+
+		expect(await emptyTrash()).toEqual({ type: 'native-empty' })
+		expect(axiosMock.delete).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/\/trashbin\/test\/trash$/))
+		expect(axiosMock.get).not.toHaveBeenCalled()
+		expect(ncDialogs.showSuccess).toHaveBeenCalledExactlyOnceWith('All files have been permanently deleted')
+	})
+
+	it('reports failure when native cleanup after a snapshot rejection fails', async () => {
+		axiosMock.post.mockRejectedValueOnce(rejection('requires_client_session', 'trash_snapshot_unavailable'))
+		axiosMock.delete.mockRejectedValueOnce(new Error('DAV cleanup failed'))
+		vi.spyOn(logger.logger, 'error').mockImplementationOnce(() => {})
+
+		expect(await emptyTrash()).toEqual({ type: 'unavailable' })
+		expect(axiosMock.delete).toHaveBeenCalledTimes(1)
+		expect(ncDialogs.showError).toHaveBeenCalledExactlyOnceWith('Failed to empty deleted files')
+		expect(ncDialogs.showSuccess).not.toHaveBeenCalled()
+	})
+
 	it('returns confirmed removals after polling a partially successful cleanup', async () => {
 		const entry = { source: 'trashbin/test/trash/a.d123', fileId: 42 }
 		const other = { source: 'trashbin/test/trash/b.d123', fileId: 43 }
@@ -114,7 +135,7 @@ describe('files_trashbin: API - emptyTrash', () => {
 			const entry = { source: 'trashbin/test/trash/a.d123', fileId: 42 }
 			const other = { source: 'trashbin/test/trash/b.d123', fileId: 43 }
 			axiosMock.post.mockResolvedValueOnce(snapshot('running', [{ ...entry, status: 'succeeded' }, { ...other, status: 'queued' }]))
-			axiosMock.get.mockRejectedValue(rejection('client_mode'))
+			axiosMock.get.mockRejectedValue(rejection('requires_client_session', 'trash_snapshot_unavailable'))
 			vi.spyOn(logger.logger, 'error').mockImplementationOnce(() => {})
 
 			const result = emptyTrash()
@@ -128,8 +149,8 @@ describe('files_trashbin: API - emptyTrash', () => {
 	})
 })
 
-function rejection(code: string) {
-	return { response: { status: 409, data: { ocs: { data: { code } } } } }
+function rejection(code: string, reason?: string) {
+	return { response: { status: 409, data: { ocs: { data: { code, reason } } } } }
 }
 
 function snapshot(status: string, entries: { source: string, fileId: number, status: string }[]) {

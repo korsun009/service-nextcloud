@@ -38,6 +38,27 @@ test.describe('files_trashbin: empty trashbin action', () => {
 		await expect(filesListPage.getRows()).toHaveCount(0)
 	})
 
+	test('empties the trash through DAV when the server cannot snapshot it', async ({ page, user, filesListPage, filesNavigation }) => {
+		await page.route('**/operation-batches/empty-trash*', (route) => route.fulfill({
+			status: 409,
+			json: { ocs: { data: { code: 'requires_client_session', reason: 'trash_snapshot_unavailable' } } },
+		}))
+		await filesListPage.open()
+		await filesNavigation.getNavigationEntry('Deleted files').click()
+		await expect(filesListPage.getRows()).toHaveCount(FILE_COUNT)
+
+		const trashPath = `/dav/trashbin/${encodeURIComponent(user.userId)}/trash`
+		const emptied = page.waitForResponse((response) =>
+			response.request().method() === 'DELETE' && new URL(response.url()).pathname.endsWith(trashPath))
+		await filesListPage.triggerListAction('empty-trash')
+		await page.getByRole('dialog')
+			.getByRole('button', { name: 'Empty deleted files' })
+			.click()
+
+		expect((await emptied).status()).toBe(204)
+		await expect(filesListPage.getRows()).toHaveCount(0)
+	})
+
 	test('cancelling the empty trashbin action does not delete anything', async ({ page, filesListPage }) => {
 		await filesListPage.open('trashbin')
 		await expect(filesListPage.getRows()).toHaveCount(FILE_COUNT)

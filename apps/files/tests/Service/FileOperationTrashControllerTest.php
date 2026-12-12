@@ -9,20 +9,25 @@ declare(strict_types=1);
 
 namespace OCA\Files\Tests\Service;
 
+use InvalidArgumentException;
+use OC\Files\Storage\Local;
 use OCA\Files\BackgroundJob\FileOperationWakeJob;
 use OCA\Files\Controller\FileOperationTrashController;
 use OCA\Files\Service\FileOperationExecutionSettings;
 use OCA\Files\Service\FileOperationExecutor;
 use OCA\Files\Service\FileOperationQueue;
 use OCA\Files\Service\FileOperationRequiresClientSession;
+use OCA\Files_Trashbin\Trash\ITrashBackend;
 use OCA\Files_Trashbin\Trash\ITrashItem;
 use OCA\Files_Trashbin\Trash\ITrashManager;
 use OCA\Files_Trashbin\Trash\LegacyTrashBackend;
 use OCA\Files_Trashbin\Trash\TrashItem;
+use OCA\Files_Trashbin\Trash\TrashManager;
 use OCA\Files_Trashbin\Trashbin;
 use OCP\App\IAppManager;
 use OCP\BackgroundJob\IJobList;
 use OCP\Files\FileInfo;
+use OCP\Files\Storage\IStorage;
 use OCP\IConfig;
 use OCP\IRequest;
 use OCP\IUser;
@@ -162,45 +167,60 @@ class FileOperationTrashControllerTest extends TestCase {
 		self::assertSame(['code' => 'requires_client_session'], $response->getData());
 	}
 
-	public function testMissingIdentityIsPersistedAsAnEntryWithoutCapturingAReplacement(): void {
+	public function testLegacyEntryWithoutAStableIdentityRequiresNativeCleanup(): void {
 		$queue = $this->createMock(FileOperationQueue::class);
-		$queue->expects($this->once())->method('enqueue')->with('owner', 'trash-1', 'delete', self::isString(), [
-			['source' => self::SOURCE, 'fileId' => null, 'trashRecordId' => null],
-		])->willReturn('batch-1');
-		$queue->method('get')->willReturn(['id' => 'batch-1', 'total' => 1]);
+		$queue->expects($this->never())->method('enqueue');
 		$trash = $this->createStub(ITrashManager::class);
 		$trash->method('listTrashRoot')->willReturn([$this->trashItem('café #1%.txt', null)]);
 		$executor = $this->createMock(FileOperationExecutor::class);
 		$executor->expects($this->never())->method('validate');
 
-		self::assertSame(202, $this->controller($queue, $trash, $executor)->emptyTrash('trash-1')->getStatus());
+		$response = $this->controller($queue, $trash, $executor)->emptyTrash('trash-1');
+		self::assertSame(409, $response->getStatus());
+		self::assertSame(['code' => 'requires_client_session', 'reason' => 'trash_snapshot_unavailable'], $response->getData());
 	}
 
-	public function testItemsFromBackendsWithoutALockingIdentityAreReportedWithoutDeletion(): void {
+	public function testMixedTrashRequiresNativeCleanupBeforeAnyEntriesAreQueued(): void {
 		$queue = $this->createMock(FileOperationQueue::class);
-		$queue->expects($this->once())->method('enqueue')->with('owner', 'trash-1', 'delete', self::isString(), [
-			['source' => self::SOURCE, 'fileId' => 42, 'trashRecordId' => null],
-		])->willReturn('batch-1');
-		$queue->method('get')->willReturn(['id' => 'batch-1', 'total' => 1]);
-		$item = $this->createStub(ITrashItem::class);
-		$item->method('getName')->willReturn('café #1%.txt');
-		$item->method('getId')->willReturn(42);
-		$item->method('getDeletedTime')->willReturn(1234567890);
-		$item->method('isRootItem')->willReturn(true);
-		$trash = $this->createStub(ITrashManager::class);
-		$trash->method('listTrashRoot')->willReturn([$item]);
+		$queue->expects($this->never())->method('enqueue');
+		$jobs = $this->createMock(IJobList::class);
+		$jobs->expects($this->never())->method('add');
+		$legacy = $this->createMock(LegacyTrashBackend::class);
+		$alternative = $this->createMock(ITrashBackend::class);
+		$legacy->expects($this->once())->method('listTrashRoot')->willReturn([$this->trashItem('café #1%.txt', 42, backend: $legacy)]);
+		$alternative->expects($this->once())->method('listTrashRoot')->willReturn([$this->trashItem('café #1%.txt', 42, backend: $alternative)]);
+		$legacy->expects($this->never())->method('removeItem');
+		$alternative->expects($this->never())->method('removeItem');
+		$trash = new TrashManager();
+		$trash->registerBackend(IStorage::class, $legacy);
+		$trash->registerBackend(Local::class, $alternative);
 		$executor = $this->createMock(FileOperationExecutor::class);
 		$executor->expects($this->never())->method('validate');
 
-		self::assertSame(202, $this->controller($queue, $trash, $executor)->emptyTrash('trash-1')->getStatus());
+		$response = $this->controller($queue, $trash, $executor, $jobs)->emptyTrash('trash-1');
+		self::assertSame(409, $response->getStatus());
+		self::assertSame(['code' => 'requires_client_session', 'reason' => 'trash_snapshot_unavailable'], $response->getData());
 	}
 
-	private function trashItem(string $name, ?int $id, bool $root = true): ITrashItem {
+	public function testInvalidSnapshotEntryRequiresNativeCleanup(): void {
+		$queue = $this->createMock(FileOperationQueue::class);
+		$queue->expects($this->never())->method('enqueue');
+		$trash = $this->createStub(ITrashManager::class);
+		$trash->method('listTrashRoot')->willReturn([$this->trashItem('café #1%.txt', 42)]);
+		$executor = $this->createStub(FileOperationExecutor::class);
+		$executor->method('validate')->willThrowException(new InvalidArgumentException());
+
+		$response = $this->controller($queue, $trash, $executor)->emptyTrash('trash-1');
+		self::assertSame(409, $response->getStatus());
+		self::assertSame(['code' => 'requires_client_session', 'reason' => 'trash_snapshot_unavailable'], $response->getData());
+	}
+
+	private function trashItem(string $name, ?int $id, bool $root = true, ?ITrashBackend $backend = null): ITrashItem {
 		$file = $this->createStub(FileInfo::class);
 		$file->method('getName')->willReturn($name);
 		$file->method('getId')->willReturn($id);
 		return new TrashItem(
-			$this->createStub(LegacyTrashBackend::class),
+			$backend ?? $this->createStub(LegacyTrashBackend::class),
 			$name,
 			1234567890,
 			($root ? '/' : '/folder/') . Trashbin::getTrashFilename($name, 1234567890),
