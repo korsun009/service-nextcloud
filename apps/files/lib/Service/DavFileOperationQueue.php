@@ -90,6 +90,7 @@ class DavFileOperationQueue {
 		$method = $replayVerb ?? $request->getMethod();
 		$destination = $request->getHeader('Destination');
 		$overwrite = $request->getHeader('Overwrite');
+		$mayReplace = $method !== 'DELETE' && $overwrite !== 'F';
 		$conditions = ['If', 'If-Match', 'If-None-Match', 'If-Modified-Since', 'If-Unmodified-Since', 'Lock-Token', 'X-NC-Skip-Trashbin'];
 		$depth = $request->getHeader('Depth');
 		$fileId = $request->getHeader(self::FILE_ID_HEADER);
@@ -118,6 +119,9 @@ class DavFileOperationQueue {
 		}
 		if (($depth !== null && strtolower($depth) !== 'infinity')
 			|| array_any($conditions, static fn (string $name): bool => $request->getHeader($name) !== null)) {
+			if ($mayReplace) {
+				return $this->error($response, 409, 'queued_overwrite_unsupported');
+			}
 			return $requireTrash ? $this->error($response, 409, 'requires_client_session') : true;
 		}
 
@@ -134,23 +138,29 @@ class DavFileOperationQueue {
 		if ($method !== 'DELETE') {
 			if ($destination === null || ($overwrite !== null && !in_array($overwrite, ['T', 'F'], true))
 				|| !$this->isLocalDestination($request, $destination)) {
-				return true;
+				return $mayReplace ? $this->error($response, 400, 'invalid_operation_entry') : true;
 			}
 			$destinationPath = $server->calculateUri($destination);
 			if (!$this->isOwnerPath($destinationPath, $owner) || $destinationPath === 'files/' . $owner) {
-				return true;
+				return $mayReplace ? $this->error($response, 400, 'invalid_operation_entry') : true;
 			}
 			$entry['destination'] = $this->encodePath($destinationPath);
-			$entry['overwrite'] = $overwrite !== 'F';
+			$entry['overwrite'] = $mayReplace;
 		}
 
 		$operation = strtolower($method);
 		try {
 			$entry = $this->executor->validate($owner, $operation, $entry);
 		} catch (FileOperationRequiresClientSession) {
+			if ($mayReplace) {
+				return $this->error($response, 409, 'queued_overwrite_unsupported');
+			}
 			return $requireTrash ? $this->error($response, 409, 'requires_client_session') : true;
 		} catch (InvalidArgumentException) {
 			return $this->error($response, 400, 'invalid_operation_entry');
+		}
+		if (in_array($entry['admissionError'] ?? null, ['queued_overwrite_unsupported', 'file_operation_locking_required'], true)) {
+			return $this->error($response, 409, $entry['admissionError']);
 		}
 		if (!isset($entry['fileId']) && !isset($entry['admissionError'])) {
 			return $this->error($response, 404, 'source_identity_unavailable');

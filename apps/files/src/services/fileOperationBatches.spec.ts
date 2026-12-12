@@ -87,6 +87,20 @@ test('reads the server mode and preserves client DAV behavior when it says clien
 	expect(refresh).toHaveBeenCalledExactlyOnceWith(entry, 0)
 })
 
+test('reports rejected replacements without using browser DAV', async () => {
+	vi.mocked(axios.get).mockResolvedValue(ocs({ mode: 'server' }))
+	vi.mocked(axios.post).mockResolvedValue(ocs({
+		id: serverBatchId,
+		entries: [{ ordinal: 0, status: 'skipped', error: 'queued_overwrite_unsupported' }],
+	}))
+	const direct = vi.fn()
+	const entry = { source: root + 'file.txt', destination: root + 'target/file.txt', overwrite: true }
+	const results = await runFileOperationBatch('move', [entry], direct, vi.fn())
+	expect(results[0]!.error).toBe('queued_overwrite_unsupported')
+	expect(direct).not.toHaveBeenCalled()
+	expect(showError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Choose an unused name'))
+})
+
 test('does not replay a server submission with an unknown result', async () => {
 	vi.mocked(axios.get).mockResolvedValue(ocs({ mode: 'server' }))
 	vi.mocked(axios.post).mockRejectedValue(new Error('Response was lost'))

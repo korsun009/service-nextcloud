@@ -52,7 +52,6 @@ use Sabre\DAV\Auth\Backend\BackendInterface;
 use Sabre\DAV\Exception as DavException;
 use Sabre\DAV\Exception\NotFound;
 use Sabre\DAV\Exception\PreconditionFailed;
-use Sabre\DAV\IFile;
 use Sabre\HTTP\Request as DavRequest;
 use Sabre\HTTP\RequestInterface;
 use Sabre\HTTP\ResponseInterface;
@@ -90,6 +89,14 @@ class FileOperationExecutor {
 		}
 
 		$entry = $this->normalizeEntry($uid, $operation, $entry);
+		if (isset($entry['destinationEtag'])) {
+			$entry['admissionError'] = 'queued_overwrite_unsupported';
+			return $entry;
+		}
+		if (in_array($operation, ['move', 'copy'], true) && !$this->config->getSystemValueBool('filelocking.enabled', true)) {
+			$entry['admissionError'] = 'file_operation_locking_required';
+			return $entry;
+		}
 		$externalMounts = $this->externalMountFingerprint($entry, $inSession);
 		if ($externalMounts !== null) {
 			$entry['externalMounts'] = $externalMounts;
@@ -117,6 +124,13 @@ class FileOperationExecutor {
 						return $entry;
 					}
 					$target = $this->identity->forDestination($root, $targetPath);
+					if ($entry['overwrite'] && ($target['fileId'] ?? null) !== null) {
+						$entry['admissionError'] = 'queued_overwrite_unsupported';
+						return $entry;
+					}
+					// Sabre removes an occupied destination before it starts a MOVE or COPY.
+					// Always require a free path, including if it becomes occupied after admission.
+					$entry['overwrite'] = false;
 					$entry['reservations'] = $target === null ? [$source] : [$source, $target];
 				} elseif ($operation === 'delete' && !$node->isDeletable()) {
 					$entry['admissionError'] = 'operation_forbidden';
@@ -142,20 +156,6 @@ class FileOperationExecutor {
 				}
 			}
 		}
-		if (($entry['overwrite'] ?? false) && !isset($entry['destinationEtag'])) {
-			try {
-				$target = $this->rootFolder->getUserFolder($uid)->get($this->relativeFilePath($entry['destination']));
-				$etag = '"' . $target->getEtag() . '"';
-				if ($this->isValidEtag($etag)) {
-					$entry['destinationEtag'] = $etag;
-				} else {
-					$entry['overwrite'] = false;
-				}
-			} catch (NotFoundException|NotPermittedException|StorageNotAvailableException) {
-				// A replacement must never silently apply to a new destination entry.
-				$entry['overwrite'] = false;
-			}
-		}
 		return $entry;
 	}
 
@@ -167,13 +167,19 @@ class FileOperationExecutor {
 	 */
 	public function execute(string $uid, string $operation, array $entry, bool $inSession = false): array {
 		$externalMounts = $entry['externalMounts'] ?? null;
-		if ((isset($entry['sourceEtag']) || ($entry['requireTrash'] ?? false)) && !$this->config->getSystemValueBool('filelocking.enabled', true)) {
-			return ['status' => 'failed', 'error' => 'undo_unavailable'];
-		}
 		try {
 			$entry = $this->normalizeEntry($uid, $operation, $entry);
 		} catch (InvalidArgumentException) {
 			return ['status' => 'failed', 'error' => 'invalid_operation_entry'];
+		}
+		if ($entry['overwrite'] ?? false) {
+			return ['status' => 'conflict', 'error' => 'queued_overwrite_unsupported'];
+		}
+		if (in_array($operation, ['move', 'copy'], true) && !$this->config->getSystemValueBool('filelocking.enabled', true)) {
+			return ['status' => 'failed', 'error' => 'file_operation_locking_required'];
+		}
+		if ((isset($entry['sourceEtag']) || ($entry['requireTrash'] ?? false)) && !$this->config->getSystemValueBool('filelocking.enabled', true)) {
+			return ['status' => 'failed', 'error' => 'undo_unavailable'];
 		}
 		if (array_key_exists('trashRecordId', $entry)) {
 			if (!isset($entry['trashRecordId'], $entry['fileId'])) {
@@ -363,7 +369,7 @@ class FileOperationExecutor {
 		if (isset($entry['destination'])) {
 			$destination = self::DAV_BASE . $entry['destination'];
 			$headers['Destination'] = $destination;
-			$headers['Overwrite'] = $entry['overwrite'] ? 'T' : 'F';
+			$headers['Overwrite'] = 'F';
 		}
 		$davRequest = new DavRequest($method, $url, $headers);
 		$davRequest->setBaseUrl(self::DAV_BASE);
@@ -414,21 +420,12 @@ class FileOperationExecutor {
 		if ($destinationPath !== null && $this->pathsOverlap($sourcePath, $destinationPath)) {
 			throw new PreconditionFailed('File operation source and destination overlap');
 		}
-		$replacementId = null;
-		$server->on('beforeMethod:*', function () use ($server, $davRequest, $source, $destination, $entry, &$replacementId): void {
+		$server->on('beforeMethod:*', function () use ($server, $davRequest, $source, $destination, $entry): void {
 			if ($source !== $davRequest->getPath()
 				|| ($destination !== null && rawurldecode($entry['destination']) !== $server->calculateUri($destination))) {
 				throw new PreconditionFailed('File operation path did not resolve as submitted');
 			}
 			$this->checkSourceId($server, $source, $entry['fileId'], $entry['trashRecordId'] ?? null);
-			if ($destination !== null && isset($entry['destinationEtag'])) {
-				$node = $this->checkDestinationEtag($server, rawurldecode($entry['destination']), $entry['destinationEtag']);
-				$replacementId = $node->getId();
-				// Sabre's tagged HTTP precondition supports IFile, but not directories.
-				if ($node instanceof IFile) {
-					$davRequest->setHeader('If', '<' . $destination . '> ([' . $entry['destinationEtag'] . '])');
-				}
-			}
 		}, 200);
 		if ($sourcePath === null) {
 			$server->on('beforeUnbind', function () use ($server, $source, $entry, $owner, &$sourcePath, &$mutationMayHaveStarted): void {
@@ -500,13 +497,11 @@ class FileOperationExecutor {
 			};
 		}
 		View::withMutationGuard(
-			function (string $mutation, array $paths) use ($server, $source, $operation, $entry, &$sourcePath, $destinationPath, &$replacementId, &$mutationMayHaveStarted, &$beforeTrashDelete): void {
+			function (string $mutation, array $paths) use ($server, $source, $operation, $entry, &$sourcePath, $destinationPath, &$mutationMayHaveStarted, &$beforeTrashDelete): void {
 				if ($mutation === 'delete' && $destinationPath !== null && isset($paths[$destinationPath])) {
-					if ($replacementId === null || !isset($entry['destinationEtag'])) {
-						throw new PreconditionFailed('File operation destination cannot be replaced');
-					}
-					$this->checkLockedIdentity($paths[$destinationPath], $replacementId, $entry['destinationEtag']);
-				} elseif ($mutation !== $operation || $sourcePath === null || !isset($paths[$sourcePath])) {
+					throw new PreconditionFailed('File operation destination cannot be replaced');
+				}
+				if ($mutation !== $operation || $sourcePath === null || !isset($paths[$sourcePath])) {
 					return;
 				} else {
 					$this->checkLockedIdentity($paths[$sourcePath], $entry['fileId'], $entry['sourceEtag'] ?? null);
@@ -547,7 +542,7 @@ class FileOperationExecutor {
 				}
 				: null,
 			function (string $path, IStorage $storage, string $internal) use ($destinationPath, $entry, $operation, &$reverse): void {
-				if ($destinationPath === $path && !($entry['overwrite'] ?? false)) {
+				if ($destinationPath === $path) {
 					$reverse = $this->reversePublished($storage, $internal, $entry, $operation);
 				}
 			},
@@ -591,18 +586,6 @@ class FileOperationExecutor {
 		return $item instanceof TrashItem
 			&& $item->getTrashBackend() instanceof LegacyTrashBackend
 			&& $item->getTrashRecordId() === $recordId;
-	}
-
-	private function checkDestinationEtag(SabreServer $server, string $path, string $etag): Node {
-		try {
-			$target = $server->tree->getNodeForPath($path);
-		} catch (NotFound) {
-			throw new PreconditionFailed('File operation destination disappeared');
-		}
-		if (!$target instanceof Node || $target->getETag() !== $etag) {
-			throw new PreconditionFailed('File operation destination changed');
-		}
-		return $target;
 	}
 
 	private function failureForStatus(int $status): array {

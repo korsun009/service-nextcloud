@@ -455,7 +455,10 @@ export async function runFileOperationBatch(
 	if (results.some(({ status, error }) => status === 'skipped' && error === 'file_busy')) {
 		showWarning(t('files', 'The files are locked'))
 	}
-	if (results.some(({ status, error }) => status === 'skipped' && error && error !== 'file_busy')) {
+	if (results.some(({ error }) => error === 'queued_overwrite_unsupported')) {
+		showError(t('files', 'The file operations queue cannot replace an existing destination. Choose an unused name.'))
+	}
+	if (results.some(({ status, error }) => status === 'skipped' && error && error !== 'file_busy' && error !== 'queued_overwrite_unsupported')) {
 		showError(t('files', 'File operation failed'))
 	}
 	return results

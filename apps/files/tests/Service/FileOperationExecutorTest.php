@@ -76,7 +76,7 @@ class FileOperationExecutorTest extends TestCase {
 		$this->executor = $this->makeExecutor($this->createStub(IUserManager::class), $session);
 	}
 
-	private function makeExecutor(IUserManager $manager, IUserSession $session, bool $filesystemAllowed = true): FileOperationExecutor {
+	private function makeExecutor(IUserManager $manager, IUserSession $session, bool $filesystemAllowed = true, bool $fileLockingEnabled = true): FileOperationExecutor {
 		$lockdown = $this->createStub(ILockdownManager::class);
 		$lockdown->method('canAccessFilesystem')->willReturn($filesystemAllowed);
 		$config = $this->createStub(IUserConfig::class);
@@ -89,9 +89,11 @@ class FileOperationExecutorTest extends TestCase {
 		]);
 		$identity->method('forDestination')->willReturnCallback(static fn (Folder $folder, string $path): array => [
 			'storage' => 101,
-			'fileId' => null,
+			'fileId' => $path === 'existing-target' ? 80 : null,
 			'path' => $path,
 		]);
+		$systemConfig = $this->createStub(IConfig::class);
+		$systemConfig->method('getSystemValueBool')->willReturnCallback(static fn (string $key, bool $default = false): bool => $key === 'filelocking.enabled' ? $fileLockingEnabled : $default);
 		return new FileOperationExecutor(
 			$manager,
 			$session,
@@ -103,7 +105,7 @@ class FileOperationExecutorTest extends TestCase {
 			$lockdown,
 			$config,
 			$this->createStub(IRequestId::class),
-			$this->createStub(IConfig::class),
+			$systemConfig,
 			$this->createStub(LoggerInterface::class),
 			$identity,
 		);
@@ -214,7 +216,7 @@ class FileOperationExecutorTest extends TestCase {
 		$this->executor->validate('alice', 'delete', ['source' => 'files/alice/source', 'fileId' => 42]);
 	}
 
-	public function testPreservesTheExplicitReplacementCondition(): void {
+	public function testRejectsAnExplicitReplacement(): void {
 		$entry = $this->executor->validate('alice', 'copy', [
 			'source' => 'files/alice/item',
 			'destination' => 'files/alice/other',
@@ -223,8 +225,51 @@ class FileOperationExecutorTest extends TestCase {
 			'fileId' => 42,
 		]);
 
-		self::assertTrue($entry['overwrite']);
-		self::assertSame('"destination-a3b9"', $entry['destinationEtag']);
+		self::assertSame('queued_overwrite_unsupported', $entry['admissionError']);
+		self::assertArrayNotHasKey('reservations', $entry);
+	}
+
+	public function testAllowsOverwriteHeaderOnlyWhenDestinationIsFree(): void {
+		$entry = ['source' => 'files/alice/item', 'fileId' => 42, 'overwrite' => true];
+		$occupied = $this->executor->validate('alice', 'copy', $entry + ['destination' => 'files/alice/existing-target']);
+		self::assertSame('queued_overwrite_unsupported', $occupied['admissionError']);
+		self::assertArrayNotHasKey('reservations', $occupied);
+
+		$available = $this->executor->validate('alice', 'copy', $entry + ['destination' => 'files/alice/other']);
+		self::assertArrayNotHasKey('admissionError', $available);
+		self::assertFalse($available['overwrite']);
+	}
+
+	public function testStoredReplacementFailsBeforeSettingUpTheWorker(): void {
+		$users = $this->createMock(IUserManager::class);
+		$users->expects(self::never())->method('get');
+		$executor = $this->makeExecutor($users, $this->createStub(IUserSession::class));
+
+		self::assertSame([
+			'status' => 'conflict',
+			'error' => 'queued_overwrite_unsupported',
+		], $executor->execute('alice', 'copy', [
+			'source' => 'files/alice/item',
+			'destination' => 'files/alice/existing-target',
+			'overwrite' => true,
+			'destinationEtag' => '"destination-a3b9"',
+			'fileId' => 42,
+		]));
+	}
+
+	public function testMoveCannotExecuteWithTransactionalLockingDisabled(): void {
+		$users = $this->createMock(IUserManager::class);
+		$users->expects(self::never())->method('get');
+		$executor = $this->makeExecutor($users, $this->createStub(IUserSession::class), fileLockingEnabled: false);
+
+		self::assertSame([
+			'status' => 'failed',
+			'error' => 'file_operation_locking_required',
+		], $executor->execute('alice', 'move', [
+			'source' => 'files/alice/item',
+			'destination' => 'files/alice/other',
+			'fileId' => 42,
+		]));
 	}
 
 	public function testCanonicalizesRelativeFileResourcesAndPreservesOverwriteIntent(): void {

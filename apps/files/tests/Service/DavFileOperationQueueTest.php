@@ -29,7 +29,7 @@ class DavFileOperationQueueTest extends TestCase {
 	private const UUID = '67048389-3903-4d66-93a9-2fc2226d5d18';
 	private const DAV = '/nc/remote.php/dav/';
 
-	private function server(FileOperationQueue $queue, bool $enabled, ?IJobList $jobs = null): Server {
+	private function server(FileOperationQueue $queue, bool $enabled, ?IJobList $jobs = null, ?string $admissionError = null): Server {
 		$session = $this->createStub(IUserSession::class);
 		$user = $this->createStub(IUser::class);
 		$user->method('isEnabled')->willReturn(true);
@@ -44,8 +44,8 @@ class DavFileOperationQueueTest extends TestCase {
 		$urls->method('getWebroot')->willReturn('/nc');
 		$urls->method('getAbsoluteURL')->willReturn('https://cloud.example/nc/');
 		$executor = $this->createStub(FileOperationExecutor::class);
-		$executor->method('validate')->willReturnCallback(static function (string $owner, string $operation, array $entry): array {
-			return $entry + ['fileId' => 18];
+		$executor->method('validate')->willReturnCallback(static function (string $owner, string $operation, array $entry) use ($admissionError): array {
+			return $entry + ($admissionError === null ? ['fileId' => 18] : ['admissionError' => $admissionError]);
 		});
 		$server = new Server();
 		$server->setBaseUri(self::DAV);
@@ -138,5 +138,28 @@ class DavFileOperationQueueTest extends TestCase {
 			'X-NC-Skip-Trashbin' => 'true',
 		]);
 		self::assertTrue($this->server($queue, true)->emit('method:DELETE', [$request, new Response()]));
+	}
+
+	public function testAsyncReplacementCannotFallThroughToLegacyDav(): void {
+		$queue = $this->createMock(FileOperationQueue::class);
+		$queue->expects(self::never())->method('enqueue');
+		$server = $this->server($queue, true, admissionError: 'queued_overwrite_unsupported');
+		$headers = [
+			'Destination' => self::DAV . 'files/alice/existing-target',
+			'Overwrite' => 'T',
+		];
+		self::assertTrue($server->emit('method:MOVE', [$this->request('MOVE', 'files/alice/item', $headers), new Response()]));
+
+		$headers += [
+			DavFileOperationQueue::VERSION_HEADER => '1',
+			DavFileOperationQueue::REQUEST_HEADER => self::UUID,
+			'Prefer' => 'respond-async',
+		];
+		foreach ([$headers, $headers + ['If-Match' => '"current-etag"']] as $case) {
+			$response = new Response();
+			self::assertFalse($server->emit('method:MOVE', [$this->request('MOVE', 'files/alice/item', $case), $response]));
+			self::assertSame(409, $response->getStatus());
+			self::assertSame('{"code":"queued_overwrite_unsupported"}', $response->getBodyAsString());
+		}
 	}
 }

@@ -272,6 +272,8 @@ export function entryReason(error?: string) {
 		destination_changed: t('files', 'The destination file or folder changed'),
 		file_busy: t('files', 'The files are locked'),
 		operation_locked: t('files', 'The files are locked'),
+		queued_overwrite_unsupported: t('files', 'The file operations queue cannot replace an existing destination. Choose an unused name.'),
+		file_operation_locking_required: t('files', 'This operation requires transactional file locking on the server.'),
 		operation_forbidden: t('files', 'Permission denied'),
 		operation_not_found: t('files', 'The file does not exist anymore'),
 		operation_conflict: t('files', 'A file or folder with that name already exists in this folder'),
